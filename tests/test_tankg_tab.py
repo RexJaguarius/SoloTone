@@ -26,6 +26,9 @@ class FakeLive:
 
     def __init__(self, port, audio_loader=None, log=print, progress=None, transport=None):
         self.port, self.started, self.syncs, self.closed = port, None, [], False
+        self.prev, self.restored = (5, 'My own'), 0          # the preset the pedal was on before going live
+        self.loaded = None                                   # set to (slot, name) to play a footswitch press
+        self.tap = None                                      # set to a scene index to play a scene footswitch
         FakeLive.instances.append(self)
 
     def start(self, profile):
@@ -34,6 +37,17 @@ class FakeLive:
 
     def sync(self, profile):
         self.syncs.append(profile)
+
+    def moved(self):
+        return self.loaded
+
+    def pressed(self):
+        k, self.tap = self.tap, None
+        return k
+
+    def restore(self):
+        self.restored += 1
+        return 'Pedal is back on its own preset 2B.'
 
     def close(self):
         self.closed = True
@@ -91,7 +105,8 @@ def test_tab_flow_with_a_fake_addon():
     asked = []
     answers = []
     real_ask, real_err = messagebox.askyesno, messagebox.showerror
-    messagebox.askyesno = lambda title, msg, **kw: (asked.append((title, msg)), answers.pop(0))[1]
+    messagebox.askyesno = lambda title, msg, **kw: (True if title == 'Go live' else
+                                                    (asked.append((title, msg)), answers.pop(0))[1])
     messagebox.showerror = lambda *a, **k: asked.append(('error', a))
     with tempfile.TemporaryDirectory() as tmp:
         st.SESSION_FILE = pathlib.Path(tmp) / 's.json'
@@ -158,11 +173,51 @@ def test_tab_flow_with_a_fake_addon():
             assert 'nothing was saved' in app.lib_tg_lbl.cget('text')
             calls.pop()
 
+            # Library: copy the file straight into a chosen slot (the pedal is read first, a confirmation, the rig is untouched)
+            before = app._current_profile_path
+            n0 = len(calls)
+            app._lib_sel = str(prof)
+            app._lib_slot_pick(2)
+            assert app.lib_slot_btn.cget('text') == 'Slot 1C ▾'
+            answers[:] = [True]
+            n_asked = len(asked)
+            app._lib_tg_copy()
+            assert pump(app, lambda: len(calls) == n0 + 1 and not app._tg_busy)
+            assert calls[-1]['save'] is True and calls[-1]['slot'] == 2 and calls[-1]['overwrite'] is False
+            assert 'slot 1C' in asked[-1][1] and len(asked) == n_asked + 1 and app._current_profile_path == before
+            calls.pop()
+            app._lib_slot_pick(0)                                     # slot 1A is in use: a second, explicit yes
+            answers[:] = [True, False]
+            app._lib_tg_copy()
+            assert pump(app, lambda: len(asked) == n_asked + 3 and not app._tg_busy)
+            assert len(calls) == n0 and 'already holds' in asked[-1][1]
+            # not while live
+            app._lib_slot_pick(2)
+            app._live_state = 'live'
+            app._lib_tg_copy()
+            assert 'Stop live' in app.lib_tg_lbl.cget('text')
+            app._live_state = 'off'
+            asked.clear()
+            answers[:] = []
+
             # Live mode: SoloTone as the remote of the pedal, nothing stored
             assert app.live_btn is not None
             FakeLive.instances.clear()
-            app._live_toggle()                                    # no amp capture loaded: nothing to play, refused
-            assert app._live_state == 'off' and not FakeLive.instances and 'capture' in app.live_lbl.cget('text')
+            on_fields = [f for f in st.PEDAL_PROFILE_FIELDS if f.endswith('_on')]
+            app.amp.pedals.od_on = True
+            was_on = {f: getattr(app.amp.pedals, f) for f in on_fields}
+            for f in on_fields:
+                setattr(app.amp.pedals, f, False)
+            app._live_toggle()                                    # no capture and no pedal on: nothing to play, refused
+            assert app._live_state == 'off' and not FakeLive.instances and app.live_lbl.cget('text') == 'nothing set'
+            for f, v in was_on.items():
+                setattr(app.amp.pedals, f, v)
+            assert any(was_on.values()) and not app._current_nam_path    # a profile with pedals and no capture may go live
+            app._live_toggle()
+            assert pump(app, lambda: app._live_state == 'live')
+            app._live_toggle()
+            assert pump(app, lambda: app._live_state == 'off' and not app._tg_busy)
+            FakeLive.instances.clear()
             app._current_nam_path = 'amp.nam'
             app._live_toggle()
             assert pump(app, lambda: app._live_state == 'live')
@@ -189,15 +244,65 @@ def test_tab_flow_with_a_fake_addon():
             assert pump(app, lambda: app._live_state == 'off' and not app._tg_busy)
             assert FakeLive.instances[-1].closed
 
-            # Loading another profile while live stops live mode (and does not restart it)
+            # Loading another profile while live stays live: the new profile is sent, and the pedal is NOT put back on its own
+            # (possibly much louder) preset in between
             app._current_nam_path = 'amp.nam'
             app._live_toggle()
             assert pump(app, lambda: app._live_state == 'live')
             n_inst = len(FakeLive.instances)
-            app._load_profile_path(str(prof))
+            first = FakeLive.instances[-1]
+            d2 = json.loads(prof.read_text())
+            d2['pedals']['od_on'] = True                              # something to play, so live can carry on with it
+            prof2 = pathlib.Path(tmp) / 'two.stprofile'
+            prof2.write_text(json.dumps(d2))
+            app._load_profile_path(str(prof2))
+            assert pump(app, lambda: len(FakeLive.instances) == n_inst + 1 and app._live_state == 'live')
+            assert first.closed and first.restored == 0
+            # ending live for real puts the pedal back on its own preset
+            app._live_toggle()
             assert pump(app, lambda: app._live_state == 'off' and not app._tg_busy)
-            assert FakeLive.instances[-1].closed and len(FakeLive.instances) == n_inst
+            assert FakeLive.instances[-1].restored == 1
+
+            # A scene footswitch while live: SoloTone changes scene and sends it; live goes on
+            app._live_toggle()
+            assert pump(app, lambda: app._live_state == 'live')
+            ses = FakeLive.instances[-1]
+            was = app._scene_active
+            ses.tap = 1 - was if was in (0, 1) else 0
+            want = ses.tap
+            assert pump(app, lambda: app._scene_active == want, 8) and app._live_state == 'live'
+            app._live_toggle()
+            assert pump(app, lambda: app._live_state == 'off' and not app._tg_busy)
+
+            # A footswitch press while live: live stops, nothing more is sent and the pedal keeps the chosen preset
+            app._live_toggle()
+            assert pump(app, lambda: app._live_state == 'live')
+            ses = FakeLive.instances[-1]
+            ses.loaded = (13, 'Their pick')
+            assert pump(app, lambda: app._live_state == 'off' and not app._tg_busy, 8)
+            assert ses.restored == 0 and ses.closed and app.live_lbl.cget('text') == 'footswitch'
             app._current_nam_path = None
+
+            # Footswitches: Factory / Scenes, confirmed, saved on the pedal
+            fs_calls = []
+
+            def set_layout(port, name, replace_custom=False):
+                fs_calls.append((port, name, replace_custom))
+                return 'custom' if name == 'scenes' and not replace_custom else name
+            api.set_footswitch_layout = set_layout
+            app._tg_fs_show('factory')
+            answers[:] = [False]                                # cancelled: nothing sent, the tick goes back
+            app._tg_fs_pick('scenes')
+            assert not fs_calls and app.tg_fs_var.get() == 'factory'
+            answers[:] = [True, False]                          # own actions on the pedal: refusing keeps them
+            app._tg_fs_pick('scenes')
+            assert pump(app, lambda: not answers and not app._tg_busy)
+            assert fs_calls == [('COM9', 'scenes', False)] and app.tg_fs_var.get() == 'factory'
+            answers[:] = [True, True]
+            app._tg_fs_pick('scenes')
+            assert pump(app, lambda: app._tg_fs_now == 'scenes' and not app._tg_busy)
+            assert fs_calls[-1] == ('COM9', 'scenes', True) and app.tg_fs_var.get() == 'scenes'
+            asked.clear()
 
             # Save to a free slot: one confirmation
             answers[:] = [True]

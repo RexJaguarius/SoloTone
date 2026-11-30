@@ -301,6 +301,32 @@ def _button_asset_image(size, radius, fill, outline, backdrop, outline_width=1):
     base.paste(shape, (0, 0), shape)
     return base
 
+def _gradient_button_image(size, radius, top, bottom, outline, backdrop, scale=4):
+    """A rounded button with a soft vertical gradient (top -> bottom), a 1 px outline and a faint highlight along the top
+    edge, composited onto an opaque `backdrop` (same reason as _button_asset_image)."""
+    w, h = size
+    S = scale
+    big = (w * S, h * S)
+    base = Image.new('RGBA', big, _hex_to_rgb(backdrop) + (255,))
+
+    def mask(inset):
+        m = Image.new('L', big, 0)
+        ImageDraw.Draw(m).rounded_rectangle((inset * S, inset * S, big[0] - 1 - inset * S, big[1] - 1 - inset * S),
+                                            radius=max(1, (radius - inset) * S), fill=255)
+        return m
+    base.paste(Image.new('RGBA', big, _hex_to_rgb(outline) + (255,)), (0, 0), mask(0))
+    grad = Image.new('RGBA', big, (0, 0, 0, 255))
+    d = ImageDraw.Draw(grad)
+    t, b = _hex_to_rgb(top), _hex_to_rgb(bottom)
+    for y in range(big[1]):
+        k = y / max(1, big[1] - 1)
+        d.line([(0, y), (big[0], y)], fill=tuple(int(t[i] + (b[i] - t[i]) * k) for i in range(3)) + (255,))
+    hi = _lighten_color(top, 14)
+    d.line([(radius * S, S + 1), (big[0] - radius * S, S + 1)], fill=_hex_to_rgb(hi) + (255,), width=max(1, S // 2))
+    base.paste(grad, (0, 0), mask(1))
+    return base.resize(size, Image.LANCZOS)
+
+
 def _folder_tab_image(size, fill, outline, backdrop, slope=7, radius=4, gap=1, scale=4):
     """A file-folder tab: flat top with rounded shoulders, sides that slope
     outward towards the bottom (like the tab on a manila folder), outlined
@@ -1229,6 +1255,27 @@ def _load_tankg_api(search_dirs=None):
             continue
         try:
             spec = importlib.util.spec_from_file_location('tankg_api', f)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+        except Exception:
+            return None
+    return None
+
+def _load_ms50g_export():
+    """The optional MS-50G export. Looks for an `ms50g-bridge` folder next to the app (or the .exe) and loads its
+    ms50g_export.py, which writes a profile's amp and cab as Zoom .ZDL effect files. Without the folder the Library has no
+    export button. Returns the module, or None."""
+    import importlib.util
+    dirs = [pathlib.Path(__file__).resolve().parent / 'ms50g-bridge']
+    if getattr(sys, 'frozen', False):
+        dirs.insert(0, pathlib.Path(sys.executable).resolve().parent / 'ms50g-bridge')
+    for d in dirs:
+        f = pathlib.Path(d) / 'ms50g_export.py'
+        if not f.is_file():
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location('ms50g_export', f)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             return mod
@@ -2271,6 +2318,7 @@ def PEDAL_BOARD_SUMMARY(code, p):
 RIG_TILES = {
     'input':  ('Input',  'Audio input, input gain, noise gate, hum filter'),
     'amp':    ('Amp',    'NAM model, cabinet IRs, EQ'),
+    'eq':     ('EQ',     '5-band graphic EQ, after the amp and cab'),
     'output': ('Output', 'Audio output, levels, master volume'),
 }
 
@@ -3236,7 +3284,7 @@ class App(tk.Tk):
         _set_app_icon(self)
         self.configure(bg=BG)
         self.geometry('1180x860')
-        self.minsize(900, 640)
+        self.minsize(980, 640)      # the tuner's cards need about this much width
 
         self.beat_q  = queue.Queue(maxsize=16)
         self.metro   = Metronome(self.beat_q)
@@ -3425,8 +3473,8 @@ class App(tk.Tk):
         s.map('TNotebook.Tab',
               background=[('selected', ACCENT)],
               foreground=[('selected', ACCENT_DARK)])
-        s.configure('Go.TButton',  font=(FF,13,'bold'), padding=10)
-        s.configure('TButton',     font=(FF,11), padding=6)
+        s.configure('Go.TButton',  font=(FF,12,'bold'), padding=(14, 7))
+        s.configure('TButton',     font=(FF,10), padding=(10, 3))
         s.configure('TCombobox',   font=(FF,11))
         s.configure('TSpinbox',    font=(FF,11))
         s.configure('TEntry',      font=(FF,10))
@@ -3447,6 +3495,7 @@ class App(tk.Tk):
                   indicatorbackground=[('selected', ACCENT), ('!selected', BG_WELL)])
 
         self._setup_rounded_buttons(s)
+        self._style_controls(s)
         self._setup_folder_tabs(s)
         self._setup_cards(s)
         s.configure('Treeview', background=PANEL, fieldbackground=PANEL, foreground=FG, rowheight=24,
@@ -3454,6 +3503,55 @@ class App(tk.Tk):
         s.configure('Treeview', bordercolor=PANEL, lightcolor=PANEL, darkcolor=PANEL)
         s.configure('Treeview.Heading', background=BG_WELL, foreground=DIM, font=(FF, 9, 'bold'))
         s.map('Treeview', background=[('selected', ACCENT)], foreground=[('selected', ACCENT_DARK)])
+
+    def _style_controls(self, s):
+        """Dark, consistent looks for the controls that used clam's light defaults: drop-down boxes, sliders, scrollbars,
+        progress bars, entry fields and pop-up menus."""
+        field, edge, face = '#1a2026', '#3a4650', '#2a333b'
+        s.configure('TCombobox', fieldbackground=field, background=face, foreground=FG, arrowcolor=ACCENT,
+                    bordercolor=edge, lightcolor=edge, darkcolor=edge, selectbackground=field, selectforeground=FG,
+                    padding=(6, 3), arrowsize=13, font=(FF, 10))
+        s.map('TCombobox', fieldbackground=[('readonly', field), ('disabled', '#15191d')],
+              foreground=[('disabled', '#6b747c')], background=[('active', '#36424c'), ('readonly', face)],
+              bordercolor=[('focus', ACCENT), ('active', _scale_color(ACCENT, 0.85))],
+              arrowcolor=[('disabled', '#4a525a')], selectbackground=[('readonly', field)], selectforeground=[('readonly', FG)])
+        # without Pillow the gradient images are skipped and clam's own button is used: keep it dark and readable
+        s.configure('TButton', background='#2c353d', foreground=FG, bordercolor=edge, lightcolor='#38434d', darkcolor='#20272d')
+        s.map('TButton', background=[('active', '#35404a'), ('pressed', '#1e242a'), ('disabled', '#202428')])
+        s.configure('TEntry', fieldbackground=field, foreground=FG, bordercolor=edge, lightcolor=edge, darkcolor=edge,
+                    insertcolor=FG, padding=4)
+        s.map('TEntry', bordercolor=[('focus', ACCENT)])
+        s.configure('TSpinbox', fieldbackground=field, background=face, foreground=FG, arrowcolor=ACCENT,
+                    bordercolor=edge, lightcolor=edge, darkcolor=edge, insertcolor=FG)
+        for orient in ('Horizontal', 'Vertical'):
+            s.configure(f'{orient}.TScale', background=PANEL, troughcolor='#12171b', bordercolor=edge,
+                        lightcolor=ACCENT, darkcolor=_scale_color(ACCENT, 0.7))
+            s.map(f'{orient}.TScale', background=[('active', _lighten_color(PANEL, 8))])
+            s.configure(f'{orient}.TScrollbar', background='#2f3942', troughcolor='#12171b', bordercolor='#12171b',
+                        lightcolor='#2f3942', darkcolor='#2f3942', arrowcolor=DIM, gripcount=0, relief='flat')
+            s.map(f'{orient}.TScrollbar', background=[('active', '#44525e'), ('pressed', ACCENT)])
+            s.configure(f'{orient}.TProgressbar', background=ACCENT, troughcolor='#12171b', bordercolor='#12171b',
+                        lightcolor=ACCENT, darkcolor=_scale_color(ACCENT, 0.8))
+        s.configure('TSeparator', background=edge)
+        if HAS_PIL:                                      # a round accent thumb instead of clam's ridged slider
+            App._thumb_generation = getattr(App, '_thumb_generation', 0) + 1
+            gen = App._thumb_generation
+            im = _rounded_rect_image((36, 36), 18, _lighten_color(ACCENT, 6), _scale_color(ACCENT, 0.55), 2)
+            th = ImageTk.PhotoImage(im.resize((16, 16), Image.LANCZOS))
+            thd = ImageTk.PhotoImage(_rounded_rect_image((36, 36), 18, '#3a4650', '#2a333b', 2).resize((16, 16), Image.LANCZOS))
+            _UI_IMAGE_REFS.extend([th, thd])
+            s.element_create(f'Thumb{gen}.slider', 'image', th, ('disabled', thd))
+            s.layout('Horizontal.TScale', [('Horizontal.Scale.trough', {'sticky': 'nswe', 'children': [
+                (f'Thumb{gen}.slider', {'side': 'left', 'sticky': ''})]})])
+            s.layout('Vertical.TScale', [('Vertical.Scale.trough', {'sticky': 'nswe', 'children': [
+                (f'Thumb{gen}.slider', {'side': 'top', 'sticky': ''})]})])
+        # classic Tk widgets and the pop-up lists inside combo boxes
+        for pat, val in (('*TCombobox*Listbox.background', field), ('*TCombobox*Listbox.foreground', FG),
+                         ('*TCombobox*Listbox.selectBackground', ACCENT), ('*TCombobox*Listbox.selectForeground', ACCENT_DARK),
+                         ('*TCombobox*Listbox.font', (FF, 10)), ('*Menu.background', '#1c1c1c'), ('*Menu.foreground', FG),
+                         ('*Menu.activeBackground', ACCENT), ('*Menu.activeForeground', ACCENT_DARK), ('*Menu.relief', 'flat'),
+                         ('*Menu.borderWidth', 1)):
+            self.option_add(pat, val)
 
     # The notebook's tabs, drawn as the tabs of a file folder.
     _TAB_IMG_SIZE = (60, 28)    # source image (px); ttk stretches its flat middle to each tab's width
@@ -3563,8 +3661,8 @@ class App(tk.Tk):
     # tone got squeezed and overlapped). border=3 keeps that inflation
     # down to ~2px (visually unnoticeable) while still showing a clearly
     # rounded corner.
-    _ROUND_BTN_IMG_SIZE = 14   # source image size (px) before ttk stretches it
-    _ROUND_BTN_RADIUS   = 3    # corner radius (px) — "slight," not pill-shaped
+    _ROUND_BTN_IMG_SIZE = 24   # source image size (px) before ttk stretches it
+    _ROUND_BTN_RADIUS   = 4    # corner radius (px) — "slight," not pill-shaped
     _ROUND_BTN_BORDER   = 3    # 9-slice inset ttk keeps fixed while stretching the middle
 
     _round_btn_generation = 0   # bumped each call so re-running after a theme change gets fresh element names
@@ -3617,12 +3715,17 @@ class App(tk.Tk):
             _UI_IMAGE_REFS.append(photo)
             return photo
 
-        # Plain buttons keep clam's existing neutral fill — only the
-        # corners change, so this reads as a refinement, not a recolor.
-        normal   = asset('#dcdad5', '#a9a7a1')
-        hover    = asset('#e8e6e1', '#b7b5af')
-        pressed  = asset('#c7c5c0', '#98968f')
-        disabled = asset('#3a3a3a', '#2c2c2c')
+        # Plain buttons: dark slate with a soft top-to-bottom gradient, the same family as the small buttons in the top
+        # bar; the outline turns to the accent on hover and the face sinks on press.
+        def grad(top, bottom, outline):
+            photo = ImageTk.PhotoImage(_gradient_button_image((size, size), radius, top, bottom, outline, PANEL))
+            _UI_IMAGE_REFS.append(photo)
+            return photo
+        edge = '#3a4650'
+        normal   = grad('#2c353d', '#262e35', edge)
+        hover    = grad('#35404a', '#2d373f', _scale_color(ACCENT, 0.85))
+        pressed  = grad('#1e242a', '#242c33', ACCENT)
+        disabled = grad('#202428', '#1c1f23', '#2a2f34')
 
         style.element_create(f'Rounded{gen}.button', 'image', normal,
                               ('disabled', disabled),
@@ -3634,7 +3737,8 @@ class App(tk.Tk):
                 ('Button.focus', {'sticky': 'nswe', 'children': [
                     ('Button.padding', {'sticky': 'nswe', 'children': [
                         ('Button.label', {'sticky': 'nswe'})]})]})]})])
-        style.map('TButton', foreground=[('disabled', DIM)])
+        style.configure('TButton', foreground=FG)
+        style.map('TButton', foreground=[('disabled', '#6b747c'), ('active', '#ffffff')])
 
         # Go.TButton (Start Amp / Start Tuner) — the one "primary action"
         # style already gets its own name in the code, so it's a natural
@@ -3644,9 +3748,9 @@ class App(tk.Tk):
         # rather than hand-picked, so any accent color the user chooses
         # gets sensible-looking button states for free.
         go_outline = _scale_color(ACCENT, 0.55)
-        go_normal  = asset(ACCENT, go_outline)
-        go_hover   = asset(_lighten_color(ACCENT, 25), go_outline)
-        go_pressed = asset(_scale_color(ACCENT, 0.75), _scale_color(ACCENT, 0.4))
+        go_normal  = grad(_lighten_color(ACCENT, 8), _scale_color(ACCENT, 0.93), go_outline)
+        go_hover   = grad(_lighten_color(ACCENT, 22), _lighten_color(ACCENT, 6), go_outline)
+        go_pressed = grad(_scale_color(ACCENT, 0.78), _scale_color(ACCENT, 0.85), _scale_color(ACCENT, 0.4))
         style.element_create(f'RoundedGo{gen}.button', 'image', go_normal,
                               ('disabled', disabled),
                               ('pressed', go_pressed),
@@ -3673,7 +3777,10 @@ class App(tk.Tk):
         # Optional Tank-G section: only exists when the tankg-bridge add-on folder is present.
         if getattr(self, '_tankg', None) is None:
             self._tankg = _load_tankg_api()
+        if getattr(self, '_ms50g', None) is None:
+            self._ms50g = _load_ms50g_export()
         # ── persistent tuner footer, and the top bar (amp, profile) ──
+        self._build_statusbar()
         self._build_footer()
         self._build_topbar()
 
@@ -3699,6 +3806,8 @@ class App(tk.Tk):
         # user-configurable on the Settings tab (Learn mode) and looked up
         # by keysym at dispatch time rather than baked into the bind
         # itself. See _on_key_press/_on_key_release.
+        self.bind_all('<Control-s>', lambda e: self._quick_save())
+        self.bind_all('<Control-o>', lambda e: self._quick_open())
         self.bind_all('<KeyPress>', self._on_key_press)
         self.bind_all('<KeyRelease>', self._on_key_release)
 
@@ -3714,10 +3823,26 @@ class App(tk.Tk):
         pill = self._card(bar, None, pad=(14, 7))
         # (packed last, below: the scene and live cards claim their width first, so on a narrow window it is the
         # profile name that gives way, never the buttons)
-        tk.Label(pill, text='PROFILE', bg=PANEL, fg=DIM, font=(FF, 8, 'bold')).pack(side='left', padx=(0, 10))
-        for text, cmd in (('Save…', lambda: self._save_profile()), ('Load…', lambda: self._load_profile()),
-                          ('Library', lambda: self._notebook.select(self.TAB_LIBRARY))):
+        cap = tk.Label(pill, text='PROFILE', bg=PANEL, fg=DIM, font=(FF, 8, 'bold'))
+        cap.pack(side='left', padx=(0, 10))
+
+        def _cap_fit(e, cap=cap):
+            # on a narrow card the caption goes, so the profile's name keeps a readable width
+            narrow = e.width < 600
+            if narrow and cap.winfo_manager():
+                cap.pack_forget()
+            elif not narrow and not cap.winfo_manager():
+                cap.pack(side='left', padx=(0, 10), before=pill.pack_slaves()[0] if pill.pack_slaves() else None)
+        pill.bind('<Configure>', _cap_fit, add='+')
+        for text, cmd in (('Save…', lambda: self._quick_save()), ('Load…', lambda: self._load_profile()),
+                          ('Library', lambda: self._library_show_current())):
             self._mini_btn(pill, text, cmd).pack(side='right', padx=(4, 0))
+        recent = self._mini_btn(pill, 'Recent ▾', lambda: self._recent_menu(), width_px=76)
+        recent.pack(side='right', padx=(4, 0))
+        self._tip(recent, 'Your last 10 profiles')
+        new_b = self._mini_btn(pill, 'New', lambda: self._new_profile(), width_px=40)
+        new_b.pack(side='right', padx=(4, 0))
+        self._tip(new_b, 'Start a blank profile: no capture or IRs, every pedal off, EQ flat')
         # small arrow: drops the profile's description below the bar (a tooltip-style panel)
         self._desc_pill, self._desc_open = pill, False
         self.desc_arrow = tk.Label(pill, text='▾', bg=PANEL, fg=DIM, font=(FF, 11), cursor='hand2', padx=4)
@@ -3736,6 +3861,7 @@ class App(tk.Tk):
             b.pack(side='left', padx=(0, 4))
             b.bind('<Button-1>', lambda e, i=i: self._scene_select(i))
             b.bind('<Button-3>', lambda e, i=i: self._scene_menu(e, i))
+            self._tip(b, lambda i=i: f'Scene {SCENE_LETTERS[i]}: switch to it (right-click for more)')
             self._scene_btns.append(b)
         self._scene_imgs = {}
         self._scene_refresh_ui()
@@ -3744,21 +3870,28 @@ class App(tk.Tk):
         if getattr(self, '_tankg', None) is not None:
             lv = self._card(bar, None, pad=(12, 7))
             lv.outer.pack(side='right', padx=(8, 0))
-            tk.Label(lv, text='TANK-G', bg=PANEL, fg=DIM, font=(FF, 8, 'bold')).pack(side='left', padx=(0, 8))
+            self.tg_title = tk.Label(lv, text='TANK-G', bg=PANEL, fg=DIM, font=(FF, 8, 'bold'))
+            self.tg_title.pack(side='left', padx=(0, 8))
+
             self.live_btn = self._mini_btn(lv, 'Go live', self._live_toggle, width_px=84)
             self.live_btn.pack(side='left')
+            self._tip(self.live_btn, lambda: 'Tank-G not detected' if str(self.live_btn.cget('state')) == 'disabled' else 'Play this rig on the pedal')
+            self.after(600, self._tg_title_poll)
             # the studio "on air" light: dark when off, amber while sending, red when live
             self.live_light = tk.Canvas(lv, width=18, height=18, bg=PANEL, highlightthickness=0, bd=0)
             self.live_light.pack(side='left', padx=(8, 0))
             self._live_bulb = self.live_light.create_oval(3, 3, 15, 15, fill='#3a2024', outline='#1c1012', width=1)
             self._live_glow = self.live_light.create_oval(0, 0, 18, 18, outline='', fill='')
-            self.live_lbl = tk.Label(lv, text='', bg=PANEL, fg=DIM, font=(FF, 9), width=8, anchor='w')
+            self.live_lbl = tk.Label(lv, text='', bg=PANEL, fg=DIM, font=(FF, 9), width=12, anchor='w')
             self.live_lbl.pack(side='left', padx=(8, 0))
+            self._live_pct = 0.0
+            self.live_bar = tk.Canvas(lv, width=86, height=10, bg='#0e0e0e', highlightthickness=1, highlightbackground='#2c333b')
             # tuning fork: puts the pedal into its own tuner (output muted) and back
             self._tuner_on = False
             self.fork = tk.Canvas(lv, width=26, height=26, bg=PANEL, highlightthickness=0, bd=0, cursor='hand2')
             self.fork.pack(side='left', padx=(4, 0))
             self.fork.bind('<Button-1>', lambda e: self._tuner_toggle())
+            self._tip(self.fork, 'Tuner on the Tank-G pedal')
             self.fork.bind('<Enter>', lambda e: self._fork_paint(hover=True))
             self.fork.bind('<Leave>', lambda e: self._fork_paint())
             self._fork_paint()
@@ -3881,7 +4014,7 @@ class App(tk.Tk):
         select(selected or items[0][0], notify=False)
         return bar, select
 
-    def _stacked_pages(self, root, items, attr, extra_top=None):
+    def _stacked_pages(self, root, items, attr, extra_top=None, lazy=None):
         """A pill bar over a stack of pages (each page a frame the caller builds into). Returns {key: frame}."""
         top = tk.Frame(root, bg=BG)
         top.pack(fill='x', padx=10, pady=(8, 4))
@@ -3900,6 +4033,12 @@ class App(tk.Tk):
         def show(key):
             _trail(f'pill {attr} -> {key}')
             setattr(self, attr, key)
+            if lazy and key in lazy:
+                build = lazy.pop(key)                    # a long page: built the first time it is opened
+                try:
+                    build()
+                except Exception:
+                    _trail(f'lazy page {key} failed')
             pages[key].tkraise()
         bar, select = self._pill_bar(top, items, show, selected=sel)
         bar.pack(side='left')
@@ -3935,8 +4074,10 @@ class App(tk.Tk):
         ent = tk.Entry(top, textvariable=self.lib_search_var, bg=BG_WELL, fg=FG, insertbackground=FG, relief='flat',
                        font=(FF, 11), highlightthickness=1, highlightbackground='#2c333b', highlightcolor=ACCENT)
         ent.pack(side='left', fill='x', expand=True, ipady=5)
+        self._lib_search_entry = ent
         # a hint inside the empty search box (cleared on focus; the filter ignores it)
         ph = 'Search profiles…'
+        self._lib_ph_text = ph
         self._lib_ph = True
         ent.insert(0, ph)
         ent.configure(fg=DIM)
@@ -3990,15 +4131,55 @@ class App(tk.Tk):
         self.lib_load_btn = ttk.Button(brow, text='Load profile', style='Go.TButton', command=self._library_load)
         self.lib_load_btn.pack(side='left')
         ttk.Button(brow, text='Load from file…', command=self._load_profile).pack(side='left', padx=8)
+        # Only with the optional ms50g-bridge folder next to the app (see _load_ms50g_export).
+        if getattr(self, '_ms50g', None) is not None:
+            ms_btn = ttk.Button(brow, text='Export to MS-50G…', command=self._lib_ms50g_export)
+            ms_btn.pack(side='left')
+            ms_send = ttk.Button(brow, text='Send to MS-50G patch…', command=self._ms50g_send_dialog)
+            ms_send.pack(side='left', padx=(8, 0))
+            ms_mng = ttk.Button(brow, text='Manage MS-50G…', command=self._ms50g_manage_dialog)
+            ms_mng.pack(side='left', padx=(8, 0))
+            self._tip(ms_mng, "See the amps and cabs SoloTone put on the MS-50G, remove them, or clear a patch")
+            self._tip(ms_send, "Send a NAM and up to two cab IRs to a patch on a Zoom MS-50G over USB (asks before overwriting)")
+            self._tip(ms_btn, "Write this profile's amp and cab as Zoom .ZDL effect files for the original MS-50G / MS-60B / MS-70CDR")
         # Only on a build that has the optional tankg-bridge add-on next to it (see _load_tankg_api); without it the button
         # is not there at all.
-        self.lib_tg_btn = self.lib_tg_lbl = None
+        self.lib_tg_btn = self.lib_tg_lbl = self.lib_copy_btn = self.lib_slot_btn = None
         if getattr(self, '_tankg', None) is not None:
-            self.lib_tg_btn = ttk.Button(brow, text='Load to Tank-G', command=self._library_to_tankg)
-            self.lib_tg_btn.pack(side='left')
             ok, why = self._tankg.available()
+            trow = tk.Frame(sc, bg=PANEL)
+            def _tg_place(_e=None, trow=trow, brow=brow, sc=sc):
+                """Tank-G controls ride on the Load line when there is room, else wrap to their own line."""
+                try:
+                    used = sum(c.winfo_reqwidth() for c in brow.winfo_children() if c is not trow) + 24
+                    room = brow.winfo_width() >= used + trow.winfo_reqwidth() + 16
+                    want = 'in' if room else 'below'
+                    if getattr(trow, '_where', None) == want:
+                        return
+                    trow._where = want
+                    trow.pack_forget()
+                    if room:
+                        trow.pack(in_=brow, side='left', padx=(16, 0))
+                    else:
+                        trow.pack(in_=sc, fill='x', pady=(8, 0), after=brow)
+                except tk.TclError:
+                    pass
+            brow.bind('<Configure>', _tg_place)
+            self.after_idle(_tg_place)
+            tk.Label(trow, text='TANK-G', bg=PANEL, fg=DIM, font=(FF, 8, 'bold')).pack(side='left', padx=(0, 10))
+            self.lib_tg_btn = self._mini_btn(trow, 'Load Live', self._library_go_live, width_px=112)
+            self.lib_tg_btn.pack(side='left')
+            self.lib_copy_btn = self._mini_btn(trow, 'Load Tank-G >', self._lib_tg_copy, width_px=112)
+            self.lib_copy_btn.pack(side='left', padx=(8, 0))
+            self._tip(self.lib_copy_btn, 'Copy this profile into the preset slot chosen on the right (the pedal asks you to confirm)')
+            self._lib_slot = 0
+            self.lib_slot_btn = self._mini_btn(trow, 'Slot 1A ▾', None, width_px=112)
+            self.lib_slot_btn.pack(side='left', padx=8)
+            self.lib_slot_btn.bind('<Button-1>', lambda e: self._lib_slot_menu())
+            self._tip(self.lib_slot_btn, "Which of the pedal's 32 presets (1A to 8D) to copy this profile into")
             if not ok:
-                self.lib_tg_btn.configure(state='disabled')
+                for b_ in (self.lib_tg_btn, self.lib_copy_btn):
+                    b_.configure(state='disabled')
             self.lib_tg_lbl = tk.Label(sc, text='' if ok else f'Tank-G: {why}', bg=PANEL, fg=DIM, font=(FF, 9), anchor='w',
                                        wraplength=520, justify='left')
             self.lib_tg_lbl.pack(fill='x', pady=(6, 0))
@@ -4058,10 +4239,12 @@ class App(tk.Tk):
             hay = (folder + ' ' + name).lower()
             if not all(t in hay for t in terms):
                 continue
+            same = cur and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(cur))
             if folder not in groups:
                 groups[folder] = tree.insert('', 'end', text=(folder.replace('\\', ' / ') or 'Profiles'),
                                              open=bool(terms) or len(set(r[0] for r in rows)) <= 3)
-            same = cur and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(cur))
+            if same:
+                tree.item(groups[folder], open=True)                  # the current profile's folder is always open
             iid = tree.insert(groups[folder], 'end', text='  ' + name, tags=(('current',) if same else ()))
             self._lib_items[iid] = path
             node[path] = iid
@@ -4070,7 +4253,25 @@ class App(tk.Tk):
                                   + f'  ·  {PROFILE_DIR}')
         if sel_path in node:
             tree.selection_set(node[sel_path])
+            tree.focus(node[sel_path])
             tree.see(node[sel_path])
+
+    def _library_show_current(self):
+        """The Library button in the top bar: open the Library tab with the loaded profile found, selected and in view
+        (its folder opened, and any search filter that would hide it cleared)."""
+        self._notebook.select(self.TAB_LIBRARY)
+        cur = getattr(self, '_current_profile_path', None)
+        if not cur:
+            return
+        ent = getattr(self, '_lib_search_entry', None)
+        if ent is not None and not self._lib_ph and self.lib_search_var.get().strip():
+            self._lib_ph = True
+            ent.delete(0, 'end')
+            ent.insert(0, self._lib_ph_text)
+            ent.configure(fg=DIM)
+        self._lib_sel = cur
+        self._library_refresh(keep=True)
+        self.after_idle(lambda: self._lib_tree.see(self._lib_tree.selection()[0]) if self._lib_tree.selection() else None)
 
     def _library_open_folder(self):
         try:
@@ -4176,6 +4377,566 @@ class App(tk.Tk):
     def _library_load(self):
         if self._lib_sel:
             self._load_profile_path(self._lib_sel)
+
+    def _ms50g_post(self, fn):
+        """Run fn on the UI thread. The MS-50G dialogs' worker threads queue their UI updates here instead of calling Tk."""
+        self._ms50g_q.put(fn)
+
+    def _ms50g_ui_init(self):
+        """Call on the UI thread before opening an MS-50G dialog: creates the queue and starts its pump."""
+        if getattr(self, '_ms50g_q', None) is None:
+            self._ms50g_q = queue.Queue()
+            self._ms50g_pump()
+
+    def _ms50g_pump(self):
+        try:
+            while True:
+                fn = self._ms50g_q.get_nowait()
+                try:
+                    fn()
+                except tk.TclError:
+                    pass
+                except Exception as e:
+                    _log_error('ms50g ui', type(e), e, e.__traceback__)
+        except queue.Empty:
+            pass
+        try:
+            self.after(60, self._ms50g_pump)
+        except tk.TclError:
+            pass
+
+    def _ms50g_manage_dialog(self):
+        """What SoloTone put on the MS-50G: list the amps and cabs, see which patches use them, remove an effect, clear a patch."""
+        try:
+            send = self._ms50g_send_module()
+        except Exception as e:
+            messagebox.showerror('Manage MS-50G', f'The MS-50G add-on could not load:\n{e}')
+            return
+        win = tk.Toplevel(self)
+        win.title('MS-50G')
+        win.configure(bg=PANEL)
+        win.transient(self)
+        body = tk.Frame(win, bg=PANEL, padx=16, pady=14)
+        body.pack(fill='both', expand=True)
+        tk.Label(body, text='Profiles on the pedal', bg=PANEL, fg=ACCENT, font=(FF, 11, 'bold'), anchor='w').pack(fill='x')
+        tk.Label(body, text='Reading them makes the pedal step through all 50 (audible) and leaves it on number 50: turn the amp down first.',
+                 bg=PANEL, fg=DIM, font=(FF, 9), anchor='w').pack(fill='x', pady=(2, 6))
+        pf = tk.Frame(body, bg=PANEL)
+        pf.pack(fill='both', expand=True)
+        ptv = ttk.Treeview(pf, columns=('no', 'name', 'holds'), show='headings', height=10, selectmode='browse')
+        for c, w, t in (('no', 40, 'No.'), ('name', 130, 'Name'), ('holds', 490, 'Effects')):
+            ptv.heading(c, text=t)
+            ptv.column(c, width=w, anchor='w', stretch=(c == 'holds'))
+        psb = ttk.Scrollbar(pf, orient='vertical', command=ptv.yview)
+        ptv.configure(yscrollcommand=psb.set)
+        psb.pack(side='right', fill='y')
+        ptv.pack(side='left', fill='both', expand=True)
+        prow = tk.Frame(body, bg=PANEL)
+        prow.pack(fill='x', pady=(8, 12))
+        tk.Label(body, text='Amps and cabs SoloTone put on the pedal', bg=PANEL, fg=ACCENT, font=(FF, 11, 'bold'),
+                 anchor='w').pack(fill='x')
+        tk.Label(body, text='Close Zoom Effect Manager and any editor tab first. Zoom\'s own effects are never listed or touched.',
+                 bg=PANEL, fg=DIM, font=(FF, 9), anchor='w').pack(fill='x', pady=(2, 8))
+        cols = ('type', 'slot', 'file', 'label', 'used', 'size')
+        tv = ttk.Treeview(body, columns=cols, show='headings', height=5, selectmode='extended')
+        for c, w, t in (('type', 50, 'Type'), ('slot', 40, 'Slot'), ('file', 110, 'File'), ('label', 90, 'Label'),
+                        ('used', 300, 'Used in profiles (after reading them)'), ('size', 70, 'Bytes')):
+            tv.heading(c, text=t)
+            tv.column(c, width=w, anchor='w')
+        tv.pack(fill='x')
+        status = tk.Label(body, text='', bg=PANEL, fg=DIM, font=(FF, 9), anchor='w', justify='left', wraplength=620)
+        status.pack(fill='x', pady=(6, 0))
+        state = {'entries': [], 'scan': getattr(self, '_ms50g_scan', None)}
+        btns = tk.Frame(body, bg=PANEL)
+        btns.pack(fill='x', pady=(10, 0))
+        row2 = tk.Frame(body, bg=PANEL)
+        row2.pack(fill='x', pady=(8, 0))
+
+        def say(t):
+            self._ms50g_post(lambda: status.configure(text=t) if win.winfo_exists() else None)
+
+        def bg(fn, done=None, busy='Working…'):
+            """Open the pedal, run fn(pedal) off the UI thread, close it, then call done(result) on the UI thread."""
+            def work():
+                res, err = None, None
+                try:
+                    say(busy)
+                    pedal = send.z.Pedal()
+                    try:
+                        res = fn(pedal)
+                    finally:
+                        pedal.close()
+                except Exception as e:
+                    err = e
+                    _log_error('ms50g manage', type(e), e, e.__traceback__)
+                def fin():
+                    if not win.winfo_exists():
+                        return
+                    if err is not None:
+                        status.configure(text=f'Failed: {err}')
+                    elif done:
+                        done(res)
+                self._ms50g_post(fin)
+            threading.Thread(target=work, daemon=True).start()
+
+        def fill_profiles():
+            sel = ptv.selection()
+            ptv.delete(*ptv.get_children())
+            ours = {send.patch_id(e['fxid']): '%s %s' % ('Amp' if e['kind'] == 'amp' else 'Cab', e['label'] or e['file'])
+                    for e in state['entries']}
+            for n, nm, ids in state['scan'] or []:
+                known = [ours[i] for i in ids if i in ours]
+                other = len(ids) - len(known)
+                if other:
+                    known.append('%d other effect%s' % (other, '' if other == 1 else 's'))
+                ptv.insert('', 'end', iid=str(n), values=(n, nm, ', '.join(known) or 'empty'))
+            if sel and ptv.exists(sel[0]):
+                ptv.selection_set(sel[0]); ptv.see(sel[0])
+
+        def picked(_e=None):
+            if ptv.selection():
+                patch_v.set(ptv.selection()[0])
+
+        def send_here():
+            n = ptv.selection()[0] if ptv.selection() else None
+            self._ms50g_send_dialog(patch=n)
+
+        def fill():
+            fill_profiles()
+            tv.delete(*tv.get_children())
+            for i, e in enumerate(state['entries']):
+                used = ''
+                if state['scan'] is not None:
+                    pu = send.patches_using(state['scan'], e)
+                    used = ', '.join(f'{n} {nm}' for n, nm in pu) if pu else 'not used'
+                tv.insert('', 'end', iid=str(i), values=('Amp' if e['kind'] == 'amp' else 'Cab', e['slot'], e['file'],
+                                                         e['label'], used, e['size']))
+
+        def refresh():
+            def fn(pedal):
+                files = pedal.list_files()
+                return send.effect_files(files), len(files), pedal.usage()['free']
+            def done(r):
+                state['entries'], nfiles, free = r
+                fill()
+                status.configure(text=f'{len(state["entries"])} amp/cab effects of ours. {nfiles} files on the pedal, {free:,} bytes free.')
+            bg(fn, done, 'Reading the pedal…')
+
+        def scan():
+            def fn(pedal):
+                say('Reading all 50 patches. The pedal will cycle through them out loud…')
+                return send.scan_patches(pedal)
+            def done(r):
+                state['scan'] = self._ms50g_scan = r
+                fill()
+                status.configure(text='Read all 50 profiles.')
+            bg(fn, done, 'Reading all 50 profiles. The pedal will cycle through them out loud…')
+
+        def remove():
+            sel = [state['entries'][int(i)] for i in tv.selection()]
+            if not sel:
+                messagebox.showinfo('Manage MS-50G', 'Select one or more effects first.', parent=win)
+                return
+            warn = ''
+            if state['scan'] is None:
+                warn = '\n\nPatches have not been scanned: a patch that uses a removed effect will load with that slot empty.'
+            else:
+                hit = [(e['file'], send.patches_using(state['scan'], e)) for e in sel]
+                hit = [f'{f}: patches ' + ', '.join(str(n) for n, _ in pu) for f, pu in hit if pu]
+                if hit:
+                    warn = '\n\nStill used by:\n' + '\n'.join(hit) + '\nThose slots will load empty.'
+            if not messagebox.askyesno('Remove from the pedal?', 'Remove ' + ', '.join(e['file'] for e in sel) +
+                                       ' from the pedal?' + warn, icon='warning', default='no', parent=win):
+                return
+            def fn(pedal):
+                for e in sel:
+                    send.remove_effect(pedal, e['file'], log=say)
+                files = pedal.list_files()
+                return send.effect_files(files), len(files), pedal.usage()['free']
+            def done(r):
+                state['entries'], nfiles, free = r
+                fill()
+                status.configure(text=f'Removed. {nfiles} files on the pedal, {free:,} bytes free. Power-cycle the pedal to refresh its effect list.')
+            bg(fn, done, 'Removing…')
+
+        def clear():
+            try:
+                n = int(patch_v.get())
+                assert 1 <= n <= 50
+            except Exception:
+                status.configure(text='Patch number is 1 to 50.')
+                return
+            def fn(pedal):
+                return send.patch_name(send.read_patch(pedal, n))
+            def got(cur):
+                if not messagebox.askyesno('Clear patch?', f'Patch {n} is "{cur}". Clear it to an empty patch? '
+                                           'The old patch is saved in ms50g-bridge/pedal_backups.', icon='warning', default='no', parent=win):
+                    status.configure(text='Cancelled. Nothing was changed.')
+                    return
+                def cleared(_r):
+                    if state['scan'] is not None:
+                        state['scan'] = self._ms50g_scan = [(i, 'Empty', []) if i == n else (i, nm, ids)
+                                                            for i, nm, ids in state['scan']]
+                        fill()
+                    status.configure(text=f'Patch {n} cleared.')
+                bg(lambda pedal: send.clear_patch(pedal, n, log=say), cleared, 'Clearing…')
+            bg(fn, got, 'Reading the patch…')
+
+        ttk.Button(btns, text='Refresh', command=refresh).pack(side='left')
+        ttk.Button(btns, text='Remove selected', command=remove).pack(side='left', padx=8)
+        ttk.Button(prow, text='Read profiles (audible)', command=scan).pack(side='left')
+        ttk.Button(prow, text='Send current rig here…', command=send_here).pack(side='left', padx=8)
+        ptv.bind('<<TreeviewSelect>>', picked)
+        ptv.bind('<Double-1>', lambda e: send_here() if ptv.identify_row(e.y) else None)
+        ttk.Button(btns, text='Close', command=win.destroy).pack(side='right')
+        patch_v = tk.StringVar(value='')
+        tk.Label(row2, text='Clear patch number', bg=PANEL, fg=FG, font=(FF, 10)).pack(side='left')
+        ttk.Spinbox(row2, from_=1, to=50, width=4, textvariable=patch_v).pack(side='left', padx=6)
+        ttk.Button(row2, text='Clear patch…', command=clear).pack(side='left')
+        fill()
+        refresh()
+
+    def _ms50g_send_module(self):
+        self._ms50g_ui_init()
+        if getattr(self, '_ms50g_send_m', None) is None:
+            import importlib.util
+            f = pathlib.Path(self._ms50g.__file__).parent / 'ms50g_send.py'
+            spec = importlib.util.spec_from_file_location('ms50g_send', f)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            self._ms50g_send_m = mod
+        return self._ms50g_send_m
+
+    def _ms50g_send_dialog(self, patch=None):
+        """Send a NAM and up to two cab IRs to one patch (1-50) of a Zoom MS-50G. Shows the patch's current name and asks
+        before overwriting it. Installs the amp/cab effect files on the pedal first if they are not there yet."""
+        try:
+            send = self._ms50g_send_module()
+        except Exception as e:
+            messagebox.showerror('Send to MS-50G', f'The MS-50G add-on could not load:\n{e}\n\nIt needs numpy, scipy and python-rtmidi.')
+            return
+        win = tk.Toplevel(self)
+        win.title('Send to MS-50G')
+        win.configure(bg=PANEL)
+        win.transient(self)
+        win.resizable(False, False)
+        body = tk.Frame(win, bg=PANEL, padx=16, pady=14)
+        body.pack(fill='both', expand=True)
+        tk.Label(body, text='Send to the MS-50G', bg=PANEL, fg=ACCENT, font=(FF, 11, 'bold'), anchor='w').pack(fill='x')
+        tk.Label(body, text='Amp, then up to two cabs, are written as one profile (a patch on the pedal). Effects not yet on the pedal are installed first.\n'
+                            'Close Zoom Effect Manager and any editor tab first: only one program can use the pedal.',
+                 bg=PANEL, fg=DIM, font=(FF, 9), justify='left', anchor='w').pack(fill='x', pady=(2, 8))
+        paths = {'nam': tk.StringVar(value=getattr(self, '_current_nam_path', '') or ''),
+                 'a': tk.StringVar(value=''), 'b': tk.StringVar(value='')}
+        irs = [p for p in (getattr(self, '_current_ir_paths', None) or []) if p]
+        if irs:
+            paths['a'].set(irs[0])
+        if len(irs) > 1:
+            paths['b'].set(irs[1])
+        def pick(var, title, types):
+            f = filedialog.askopenfilename(parent=win, title=title, filetypes=types)
+            if f:
+                var.set(f)
+                if var is paths['nam']:
+                    label_v.set(self._ms50g.make_label(pathlib.Path(f).stem)[:8])
+        def section(text):
+            tk.Label(body, text=text, bg=PANEL, fg=DIM, font=(FF, 8, 'bold'), anchor='w').pack(fill='x', pady=(12, 3))
+        def lbl(parent, text, row):
+            tk.Label(parent, text=text, bg=PANEL, fg=FG, font=(FF, 10), anchor='w').grid(row=row, column=0, sticky='w', padx=(0, 12), pady=4)
+        section('SOUND')
+        grid = tk.Frame(body, bg=PANEL)
+        grid.pack(fill='x')
+        grid.columnconfigure(1, weight=1)
+        for r, (label, key, title, types) in enumerate((
+                ('Amp (NAM)', 'nam', 'Choose a NAM capture', [('NAM captures', '*.nam')]),
+                ('Cab 1 (IR)', 'a', 'Choose a cab IR', [('WAV files', '*.wav')]),
+                ('Cab 2 (IR)', 'b', 'Choose a cab IR', [('WAV files', '*.wav')]))):
+            lbl(grid, label, r)
+            ttk.Entry(grid, textvariable=paths[key], width=62).grid(row=r, column=1, sticky='ew', pady=4)
+            ttk.Button(grid, text='Browse…', command=lambda k=key, t=title, ty=types: pick(paths[k], t, ty)).grid(row=r, column=2, padx=(8, 0))
+            if key != 'nam':
+                ttk.Button(grid, text='Clear', command=lambda k=key: paths[k].set('')).grid(row=r, column=3, padx=(6, 0))
+            else:
+                tk.Label(grid, text='', bg=PANEL).grid(row=r, column=3)
+        section('ON THE PEDAL')
+        pg = tk.Frame(body, bg=PANEL)
+        pg.pack(fill='x')
+        pg.columnconfigure(2, weight=1)
+        patch_v, name_v = tk.StringVar(value=str(patch or 50)), tk.StringVar(value='')
+        # The profile name defaults to the current profile's name (editable); the pedal shows 10 printable characters.
+        cur_name = ''.join(ch for ch in self._rec_profile_name() if 0x20 <= ord(ch) <= 0x7E).strip()
+        name_v.set(cur_name[:10])
+        name_n, label_n = tk.StringVar(), tk.StringVar()
+        def _cap(*_):
+            v = name_v.get()
+            clean = ''.join(ch for ch in v if 0x20 <= ord(ch) <= 0x7E)[:10]
+            if clean != v:
+                name_v.set(clean)
+            name_n.set(f'{len(clean)} / 10')
+        name_v.trace_add('write', _cap)
+        _cap()
+        label_v = tk.StringVar(value=self._ms50g.make_label(pathlib.Path(paths['nam'].get()).stem)[:8] if paths['nam'].get() else '')
+        def _cap_label(*_):
+            v = label_v.get()
+            clean = ''.join(ch for ch in v if ch.isalnum() or ch in '-_')[:8]
+            if clean != v:
+                label_v.set(clean)
+            label_n.set(f'{len(clean)} / 8')
+        label_v.trace_add('write', _cap_label)
+        _cap_label()
+        lbl(pg, 'Profile number', 0)
+        ttk.Spinbox(pg, from_=1, to=50, width=6, textvariable=patch_v).grid(row=0, column=1, sticky='w', pady=4)
+        tk.Label(pg, text='which of the 50 patches on the pedal to write', bg=PANEL, fg=DIM, font=(FF, 9)).grid(row=0, column=2, sticky='w', padx=12)
+        lbl(pg, 'Profile name', 1)
+        ttk.Entry(pg, textvariable=name_v, width=16).grid(row=1, column=1, sticky='w', pady=4)
+        tk.Label(pg, textvariable=name_n, bg=PANEL, fg=DIM, font=(FF, 9)).grid(row=1, column=2, sticky='w', padx=12)
+        lbl(pg, 'Amp screen label', 2)
+        ttk.Entry(pg, textvariable=label_v, width=16).grid(row=2, column=1, sticky='w', pady=4)
+        lab_note = tk.Frame(pg, bg=PANEL)
+        lab_note.grid(row=2, column=2, sticky='w', padx=12)
+        tk.Label(lab_note, textvariable=label_n, bg=PANEL, fg=DIM, font=(FF, 9)).pack(side='left')
+        tk.Label(lab_note, text='   cab labels come from the IR file names', bg=PANEL, fg=DIM, font=(FF, 9)).pack(side='left')
+        bypass_v = tk.BooleanVar(value=False)
+        ttk.Checkbutton(body, text='Also write a clean "Bypass" patch to the next number (step to it to bypass the amp)',
+                        variable=bypass_v).pack(anchor='w', pady=(10, 0))
+        log = tk.Text(body, height=8, width=84, wrap='word', bg=BG_WELL, fg=FG, relief='flat', font=(FF, 9),
+                      highlightthickness=1, highlightbackground='#2c333b', state='disabled')
+        log.pack(fill='x', pady=(10, 0))
+        btns = tk.Frame(body, bg=PANEL)
+        btns.pack(fill='x', pady=(10, 0))
+        go = ttk.Button(btns, text='Send to pedal', style='Go.TButton')
+        go.pack(side='left')
+        ttk.Button(btns, text='Browse pedal profiles…', command=self._ms50g_manage_dialog).pack(side='left', padx=8)
+        ttk.Button(btns, text='Close', command=win.destroy).pack(side='right')
+
+        def say(text, append=False):
+            def _do():
+                try:
+                    log.configure(state='normal')
+                    if not append:
+                        log.delete('1.0', 'end')
+                    log.insert('end', text + '\n'); log.see('end'); log.configure(state='disabled')
+                except tk.TclError:
+                    pass
+            self._ms50g_post(_do)
+
+        def finish(enable=True):
+            self._ms50g_post(lambda: go.configure(state='normal') if enable and win.winfo_exists() else None)
+
+        def phase1():
+            """Fit the cabs, open the pedal, read the target patch."""
+            try:
+                nam = paths['nam'].get().strip()
+                plan = send.prepare(nam, [paths['a'].get().strip(), paths['b'].get().strip()], progress=lambda m: say(m),
+                                    amp_label=label_v.get().strip() or None)
+                patch_no = int(patch_v.get())
+                name = name_v.get().strip()
+                if not (1 <= patch_no <= 50) or not name or len(name) > 10:
+                    raise ValueError('Patch number is 1 to 50 and the name is 1 to 10 characters.')
+                say('Connecting to the pedal…')
+                pedal = send.z.Pedal()
+                try:
+                    cur = send.patch_name(send.read_patch(pedal, patch_no))
+                except Exception:
+                    pedal.close(); raise
+            except Exception as e:
+                say(f'Not sent: {e}')
+                finish()
+                return
+            def ask():
+                if not win.winfo_exists():
+                    pedal.close(); return
+                bp = patch_no + 1 if bypass_v.get() and patch_no < 50 else None
+                msg = (f'Patch {patch_no} on the pedal is "{cur}".\n\nReplace it with "{name}" (amp + {len(plan.cabs)} cab'
+                       f'{"s" if len(plan.cabs) != 1 else ""}, about {plan.dsp} of 228 DSP)?')
+                if bypass_v.get():
+                    if bp is None:
+                        msg += '\n\n(No bypass patch: patch 50 is the last one.)'
+                    else:
+                        msg += f'\n\nPatch {bp} will also be replaced with an empty "Bypass" patch.'
+                if plan.warnings:
+                    msg += '\n\nNote: ' + '; '.join(plan.warnings)
+                if not messagebox.askyesno('Overwrite patch?', msg, icon='warning', default='no', parent=win):
+                    pedal.close(); say('Cancelled. Nothing was changed on the pedal.'); finish(); return
+                say('Sending…')
+                threading.Thread(target=phase2, args=(pedal, plan, patch_no, name, bp), daemon=True).start()
+            self._ms50g_post(ask)
+
+        def phase2(pedal, plan, patch_no, name, bp):
+            try:
+                self._ms50g_scan = None                    # the pedal's profile list is about to change
+                out = send.send(pedal, plan, patch_no, name, log=lambda m: say(m, True), bypass_patch_no=bp)
+                say('\n'.join(out) + '\nDone. Select the patch on the pedal to play it.', True)
+            except Exception as e:
+                say(f'Failed: {e}\nCheck the pedal; the effect list backups are in ms50g-bridge/pedal_backups.', True)
+                _log_error('ms50g send', type(e), e, e.__traceback__)
+            finally:
+                try:
+                    pedal.close()
+                except Exception:
+                    pass
+                finish()
+
+        def start():
+            go.configure(state='disabled')
+            say('Starting…')
+            threading.Thread(target=phase1, daemon=True).start()
+        go.configure(command=start)
+
+    def _lib_ms50g_export(self):
+        """Export the selected Library profile's amp and cab as MS-50G .ZDL files (ms50g-bridge add-on). Writes files only."""
+        self._ms50g_ui_init()
+        if not self._lib_sel:
+            messagebox.showinfo('Export to MS-50G', 'Pick a profile in the list first.')
+            return
+        path = self._lib_sel
+        win = tk.Toplevel(self)
+        win.title('Export to MS-50G')
+        win.configure(bg=PANEL)
+        win.transient(self)
+        win.resizable(False, False)
+        body = tk.Frame(win, bg=PANEL, padx=16, pady=14)
+        body.pack(fill='both', expand=True)
+        tk.Label(body, text=pathlib.Path(path).stem, bg=PANEL, fg=ACCENT, font=(FF, 11, 'bold'), anchor='w').pack(fill='x')
+        tk.Label(body, text='Writes the amp and the cab as two Zoom .ZDL files. Nothing is sent to the pedal.\n'
+                            'Reuse the same slot for the same sound: patches remember the slot.',
+                 bg=PANEL, fg=DIM, font=(FF, 9), justify='left', anchor='w').pack(fill='x', pady=(2, 8))
+        row = tk.Frame(body, bg=PANEL)
+        row.pack(fill='x')
+        amp_v, cab_v = tk.StringVar(value='1'), tk.StringVar(value='1')
+        for label, var in (('Amp slot', amp_v), ('Cab slot', cab_v)):
+            tk.Label(row, text=label, bg=PANEL, fg=FG, font=(FF, 10)).pack(side='left')
+            ttk.Spinbox(row, from_=1, to=16, width=4, textvariable=var).pack(side='left', padx=(6, 18))
+        log = tk.Text(body, height=9, width=72, wrap='word', bg=BG_WELL, fg=FG, relief='flat', font=(FF, 9),
+                      highlightthickness=1, highlightbackground='#2c333b', state='disabled')
+        log.pack(fill='x', pady=(10, 0))
+        btns = tk.Frame(body, bg=PANEL)
+        btns.pack(fill='x', pady=(10, 0))
+        go = ttk.Button(btns, text='Choose folder and export…', style='Go.TButton')
+        go.pack(side='left')
+        ttk.Button(btns, text='Close', command=win.destroy).pack(side='right')
+
+        def say(text):
+            try:
+                log.configure(state='normal'); log.delete('1.0', 'end'); log.insert('end', text); log.configure(state='disabled')
+            except tk.TclError:
+                pass
+
+        def run():
+            try:
+                amp_slot, cab_slot = int(amp_v.get()), int(cab_v.get())
+            except ValueError:
+                say('Slots are numbers from 1 to 16.')
+                return
+            folder = filedialog.askdirectory(parent=win, title='Folder for the .ZDL files',
+                                             initialdir=str(pathlib.Path(path).parent))
+            if not folder:
+                return
+            go.configure(state='disabled')
+            say('Fitting the cab and writing the files (a few seconds)…')
+
+            def work():
+                try:
+                    lines, _ = self._ms50g.run_export(folder, profile=path, amp_slot=amp_slot, cab_slot=cab_slot)
+                    msg = '\n'.join(lines)
+                except self._ms50g.ExportError as e:
+                    msg = f'Not exported: {e}'
+                except Exception as e:
+                    msg = f'Export failed: {e}'
+                    _log_error('ms50g export', type(e), e, e.__traceback__)
+                def done():
+                    if win.winfo_exists():
+                        say(msg)
+                        go.configure(state='normal')
+                try:
+                    self._ms50g_post(done)
+                except tk.TclError:
+                    pass
+            threading.Thread(target=work, daemon=True).start()
+        go.configure(command=run)
+
+    def _library_go_live(self):
+        """Play the selected profile live on the Tank-G: it is loaded here and the pedal follows SoloTone (nothing is stored on
+        the pedal). Already live? Loading the profile is enough, live mode sends the new one by itself."""
+        if not self._lib_sel:
+            self._lib_tg_say('Pick a profile first.', bad=True)
+            return
+        if self._live_state in ('off', 'error') and not self._confirm_live():
+            return
+        _trail('library -> tank-g live')
+        self._load_profile_path(self._lib_sel)
+        if self._live_state in ('off', 'error'):
+            self._live_start()
+
+    def _confirm_live(self):
+        return messagebox.askyesno(
+            'Go live',
+            'Activate live profile?\n\nClick Go live again to go back to the previous preset on the Tank-G.')
+
+    def _lib_slot_menu(self):
+        api = self._tankg
+        used = (self._tg_state or {}).get('presets', {}) if getattr(self, '_tg_state', None) else {}
+        m = tk.Menu(self, tearoff=0, bg='#1c1c1c', fg=FG, activebackground=ACCENT, activeforeground=ACCENT_DARK, bd=0, font=(FF, 10))
+        for n in range(32):
+            lab = api.slot_label(n)
+            txt = ('✓ ' if n == self._lib_slot else '   ') + lab + (f'   {used[n]}' if n in used else '')
+            m.add_command(label=txt, columnbreak=(n > 0 and n % 8 == 0), command=lambda n=n: self._lib_slot_pick(n))
+        try:
+            b = self.lib_slot_btn
+            m.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + 2)
+        finally:
+            m.grab_release()
+
+    def _lib_slot_pick(self, n):
+        self._lib_slot = n
+        self._safe_text(self.lib_slot_btn, 'Slot %s ▾' % self._tankg.slot_label(n))
+
+    def _lib_tg_copy(self):
+        """Copy the selected profile (as it is in the file; the rig here is not touched) into the chosen preset slot. The pedal
+        is read first so a slot that is already in use can be named, and nothing is replaced without a clear yes."""
+        if not self._lib_sel:
+            self._lib_tg_say('Pick a profile first.', bad=True)
+            return
+        if self._live_state in ('live', 'starting', 'stopping') or getattr(self, '_tg_busy', False):
+            self._lib_tg_say('Stop live mode first (click LIVE): the pedal can only do one thing at a time.', bad=True)
+            return
+        self._tg_refresh_ports()
+        dev = self._tg_port_device()
+        if not dev or not self.tg_port_var.get().endswith('(Tank-G)'):
+            self._lib_tg_say('No Tank-G found. Plug it in, close the UltraRig page, and try again.', bad=True)
+            return
+        _trail('library -> tank-g slot')
+        self._lib_copy_req = (self._lib_sel, self._lib_slot)
+        self._tg_after_read = 'libcopy'
+        self._tg_read()
+
+    def _lib_copy_confirm(self):
+        req, self._lib_copy_req = getattr(self, '_lib_copy_req', None), None
+        if not req:
+            return
+        path, n = req
+        api = self._tankg
+        try:
+            profile = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
+        except Exception as e:
+            self._lib_tg_say('Could not read that profile: %s' % e, bad=True)
+            return
+        name = profile.get('name') or pathlib.Path(path).stem
+        used = self._tg_state['presets']
+        label = api.slot_label(n)
+        if not messagebox.askyesno(
+                'Copy to the Tank-G',
+                f'Send "{name}" to slot {label} on Tank-G?'):
+            return
+        overwrite = False
+        if n in used:
+            if not messagebox.askyesno(
+                    'Replace this preset?',
+                    f'Preset {label} already holds "{used[n]}".\n\nReplace it with "{name}"? This can\'t be undone.',
+                    icon='warning', default='no'):
+                return
+            overwrite = True
+        self._tg_start(self._tg_port_device(), save=True, slot=n, overwrite=overwrite, profile=profile)
 
     def _library_to_tankg(self):
         """Load the selected profile and play it on the Tank-G, without saving anything on the pedal (the Tank-G tab under
@@ -4291,83 +5052,83 @@ class App(tk.Tk):
         self._rec_update_status()
 
         # ── top row ──────────────────────────────────────────────
-        top = tk.Frame(foot, bg=BG_WELL, height=68)
-        top.pack(fill='x'); top.pack_propagate(False)
+        self._tuner_panel = tp = tk.Frame(foot, bg=BG_WELL)
+        tp.pack(fill='x')
+        top = tk.Frame(tp, bg=BG_WELL)
+        top.pack(fill='x', padx=8, pady=(6, 2))
 
-        # gauge canvas
-        self.gauge_c = tk.Canvas(top, width=110, height=68,
-                                  bg=BG_WELL, highlightthickness=0)
-        self.gauge_c.pack(side='left', padx=(8,0))
+        # card 1: the note being played. A fixed-size card, so it looks the same whether or not a note is sounding
+        nc = self._card(top, None, pad=(10, 6))
+        nc.outer.pack(side='left', padx=(0, 8))
+        self.gauge_c = tk.Canvas(nc, width=110, height=68, bg=PANEL, highlightthickness=0)
+        self.gauge_c.pack(side='left')
+        info = tk.Frame(nc, bg=PANEL, width=84, height=68)
+        info.pack(side='left', padx=(6, 0))
+        info.pack_propagate(False)
+        self.foot_note = tk.Label(info, text='—', bg=PANEL, fg=ACCENT, font=(FF, 26, 'bold'))
+        self.foot_note.pack(expand=True)
+        self.foot_freq = tk.Label(info, text='', bg=PANEL, fg=DIM, font=(FF, 9))
+        self.foot_freq.pack(pady=(0, 6))
+        self.foot_cents = tk.Label(nc, text='', bg=PANEL, fg=DIM, font=(FF, 11), width=6)
+        self.foot_cents.pack(side='left')
 
-        # note + freq
-        info = tk.Frame(top, bg=BG_WELL)
-        info.pack(side='left', padx=8)
-        self.foot_note = tk.Label(info, text='—', bg=BG_WELL, fg=ACCENT,
-                                   font=(FF, 26, 'bold'))
-        self.foot_note.pack(anchor='w')
-        self.foot_freq = tk.Label(info, text='', bg=BG_WELL, fg=DIM, font=(FF,9))
-        self.foot_freq.pack(anchor='w')
-
-        # cents
-        self.foot_cents = tk.Label(top, text='', bg=BG_WELL, fg=DIM, font=(FF,11))
-        self.foot_cents.pack(side='left', padx=4)
-
-        # status + start button
-        # fill='y' + an inner frame packed with expand=True (and no fill)
-        # is the standard Tk way to truly vertically-center a stack of
-        # widgets inside a fixed-height row — packing ctrl itself with no
-        # fill only centers ctrl's own (possibly lopsided) bounding box,
-        # which is what made this look slightly bottom-heavy before.
-        ctrl = tk.Frame(top, bg=BG_WELL)
-        ctrl.pack(side='left', padx=10, fill='y')
-        ctrl_inner = tk.Frame(ctrl, bg=BG_WELL)
-        ctrl_inner.pack(expand=True)
-        self.foot_status = tk.Label(ctrl_inner, text='Tuner stopped', bg=BG_WELL,
-                                     fg=DIM, font=(FF,10))
+        # card 2: status, start button and the beat light (visible on every tab, so a muted metronome can still be
+        # watched silently while recording loops)
+        cc = self._card(top, None, pad=(12, 6))
+        cc.outer.pack(side='left', padx=(0, 8), fill='y')
+        cin = tk.Frame(cc, bg=PANEL)
+        cin.pack(expand=True)
+        self.foot_status = tk.Label(cin, text='Tuner stopped', bg=PANEL, fg=DIM, font=(FF, 10), width=21, anchor='w')
         self.foot_status.pack(anchor='w')
-        btn_row = tk.Frame(ctrl_inner, bg=BG_WELL); btn_row.pack(anchor='w', pady=(3,0))
-        self.tuner_btn = ttk.Button(btn_row, text='🎤 START', command=self._toggle_tuner)
-        self.tuner_btn.pack(side='left', padx=(0,4))
+        row2 = tk.Frame(cin, bg=PANEL)
+        row2.pack(anchor='w', pady=(6, 0))
+        self.tuner_btn = self._mini_btn(row2, '🎤 START', self._toggle_tuner, width_px=104)
+        self.tuner_btn.pack(side='left')
+        beat_frame = tk.Frame(row2, bg=PANEL)
+        beat_frame.pack(side='left', padx=(14, 0))
+        tk.Label(beat_frame, text='Beat', bg=PANEL, fg=DIM, font=(FF, 8)).pack(side='left', padx=(0, 4))
+        self.beat_light = tk.Canvas(beat_frame, width=20, height=20, bg=PANEL, highlightthickness=0)
+        self.beat_light.pack(side='left')
+        self._beat_light_oval = self.beat_light.create_oval(2, 2, 18, 18, fill='#2c333b', outline='')
 
-        # persistent beat light — visible on every tab, so a muted
-        # metronome can still be watched silently while recording loops
-        beat_frame = tk.Frame(top, bg=BG_WELL); beat_frame.pack(side='left', padx=8)
-        tk.Label(beat_frame, text='Beat', bg=BG_WELL, fg=DIM, font=(FF,8)).pack(anchor='w')
-        self.beat_light = tk.Canvas(beat_frame, width=20, height=20,
-                                     bg=BG_WELL, highlightthickness=0)
-        self.beat_light.pack(pady=(2,0))
-        self._beat_light_oval = self.beat_light.create_oval(2, 2, 18, 18,
-                                                              fill='#2c333b', outline='')
-
-        # pitch pipe
-        pp = tk.Frame(top, bg=BG_WELL); pp.pack(side='left', padx=8)
-        tk.Label(pp, text='Pitch pipe', bg=BG_WELL, fg=DIM, font=(FF,8)).pack(anchor='w')
-        nr = tk.Frame(pp, bg=BG_WELL); nr.pack()
+        # card 3: pitch pipe
+        pc = self._card(top, None, pad=(10, 6))
+        pc.outer.pack(side='left', padx=(0, 8), fill='y')
+        tk.Label(pc, text='PITCH PIPE', bg=PANEL, fg=DIM, font=(FF, 8, 'bold')).pack(anchor='w')
+        nr = tk.Frame(pc, bg=PANEL)
+        nr.pack(pady=(4, 0))
         self.pp_playing_idx = None
         self.pp_buttons = []
         for i, n in enumerate(NOTE_NAMES):
-            b = tk.Button(nr, text=n, width=3, font=(FF,7,'bold'),
-                          bg='#1e252d', fg=FG, activebackground=ACCENT, relief='flat',
+            b = tk.Button(nr, text=n, width=3, font=(FF, 7, 'bold'), bg='#1e252d', fg=FG,
+                          activebackground=ACCENT, relief='flat', bd=0,
                           command=lambda idx=i: self._toggle_pitch_pipe(idx))
-            b.grid(row=0, column=i, padx=1)
+            b.grid(row=i // 6, column=i % 6, padx=1, pady=1, ipady=2)
             self.pp_buttons.append(b)
 
-        # A4 + transpose + stop — far right
-        right = tk.Frame(top, bg=BG_WELL); right.pack(side='right', padx=10)
-        a4r = tk.Frame(right, bg=BG_WELL); a4r.pack(anchor='e', pady=(4,1))
-        tk.Label(a4r, text='A4:', bg=BG_WELL, fg=DIM, font=(FF,8)).pack(side='left')
-        ttk.Button(a4r, text='－', width=2, command=lambda: self._nudge_a4(-1)).pack(side='left', padx=1)
-        self.a4_lbl = tk.Label(a4r, text='440', bg=BG_WELL, fg=FG, font=(FF,9), width=4)
+        # card 4: A4, stop tone, about, and the transposition (a pop-up menu rather than a drop-down box)
+        rc = self._card(top, None, pad=(10, 6))
+        rc.outer.pack(side='left', fill='y')       # next to the others, not pushed to the far edge
+        a4r = tk.Frame(rc, bg=PANEL)
+        a4r.pack(anchor='e')
+        tk.Label(a4r, text='A4', bg=PANEL, fg=DIM, font=(FF, 8, 'bold')).pack(side='left', padx=(0, 4))
+        self._mini_btn(a4r, '−', lambda: self._nudge_a4(-1), width_px=26).pack(side='left')
+        self.a4_lbl = tk.Label(a4r, text='440', bg=PANEL, fg=FG, font=(FF, 10), width=4)
         self.a4_lbl.pack(side='left')
-        ttk.Button(a4r, text='+', width=2, command=lambda: self._nudge_a4(1)).pack(side='left', padx=1)
-        ttk.Button(a4r, text='Stop tone', command=self._stop_pitch_pipe).pack(side='left', padx=4)
-        ttk.Button(a4r, text='About', command=self._show_about).pack(side='left', padx=4)
-        ttk.Combobox(right, textvariable=self.trans_var, state='readonly', width=22,
-                     values=list(TRANSPOSITIONS.keys())).pack(anchor='e')
+        self._mini_btn(a4r, '+', lambda: self._nudge_a4(1), width_px=26).pack(side='left')
+        self._mini_btn(a4r, 'Stop tone', self._stop_pitch_pipe).pack(side='left', padx=(8, 4))
+        self._mini_btn(a4r, 'About', self._show_about).pack(side='left')
+        trow = tk.Frame(rc, bg=PANEL)
+        trow.pack(anchor='e', pady=(6, 0))
+        tk.Label(trow, text='TRANSPOSE', bg=PANEL, fg=DIM, font=(FF, 8, 'bold')).pack(side='left', padx=(0, 6))
+        self.trans_btn = self._mini_btn(trow, self.trans_var.get() + ' ▾', None, width_px=130)
+        self.trans_btn.pack(side='left')
+        self.trans_btn.bind('<Button-1>', lambda e: self._choice_menu(self.trans_btn, list(TRANSPOSITIONS.keys()), self.trans_var))
+        self.trans_var.trace_add('write', lambda *_a: self._safe_text(self.trans_btn, self.trans_var.get() + ' ▾'))
 
         # ── bottom row: tuning preset + string readout ───────────
-        bot = tk.Frame(foot, bg='#0a0d10')
-        bot.pack(fill='x', ipady=4)
+        bot = self._card(tp, None, pad=(10, 4))
+        bot.outer.pack(fill='x', padx=8, pady=(2, 6))
 
         # Packed side='right' and FIRST, before any of this row's
         # left-packed content below — Tk's packer allocates cavity space
@@ -4382,34 +5143,56 @@ class App(tk.Tk):
         # needs a dynamic per-instance color to read as "engaged".
         self.panic_var = tk.BooleanVar(value=False)
         self.panic_var.trace_add('write', lambda *_a: self._lpd8_refresh_leds())
-        self.panic_btn = tk.Button(bot, text='PANIC', font=(FF,8,'bold'), width=7,
+        self.panic_btn = tk.Button(rs, text='PANIC', font=(FF,8,'bold'), width=7,
                                     bg=BG_WELL, fg=RED, activebackground=RED,
                                     activeforeground=BG_WELL, relief='flat',
                                     command=self._toggle_panic)
-        self.panic_btn.pack(side='right', padx=(0,10))
+        # PANIC lives in the always-visible strip, so it stays reachable when the tuner is folded away
+        self.panic_btn.pack(side='right', padx=(0,10), pady=2, before=self.rec_folder_btn)
+        self.tuner_fold_btn = tk.Button(rs, text='Tuner ▴', font=(FF,9), bg='#2c333b', fg=FG,
+                                         activebackground='#3a4048', activeforeground=FG, relief='flat', bd=0,
+                                         padx=10, pady=2, command=lambda: self._tuner_panel_set(not self._tuner_open))
+        self.tuner_fold_btn.pack(side='right', padx=(0,8), pady=2, before=self.rec_folder_btn)
+        self._tuner_open = True
+        if HAS_PIL:
+            try:
+                im = Image.new('RGBA', (80, 80), (0, 0, 0, 0))
+                d = ImageDraw.Draw(im)
+                col = (230, 235, 240, 255)
+                d.line([(28, 6), (28, 40)], fill=col, width=9)           # two prongs
+                d.line([(52, 6), (52, 40)], fill=col, width=9)
+                d.arc([28, 24, 52, 56], 0, 180, fill=col, width=9)        # the U at their foot
+                d.line([(40, 54), (40, 76)], fill=col, width=9)           # handle
+                self._fork_img = ImageTk.PhotoImage(im.resize((18, 18), Image.LANCZOS))
+                _UI_IMAGE_REFS.append(self._fork_img)
+                self.tuner_fold_btn.configure(image=self._fork_img, compound='left')
+            except Exception:
+                pass
+        self._tuner_panel_set(False)      # folded by default; a saved session may reopen it
 
-        tk.Label(bot, text='Instrument:', bg='#0a0d10', fg=DIM, font=(FF,9)
+        tk.Label(bot, text='Instrument:', bg=PANEL, fg=DIM, font=(FF,9)
                  ).pack(side='left', padx=(10,4))
         self.instrument_var = tk.StringVar(value='guitar')
         for val, txt in [('guitar', 'Guitar'), ('bass', 'Bass')]:
             tk.Radiobutton(bot, text=txt, variable=self.instrument_var, value=val,
-                           bg='#0a0d10', fg=DIM, selectcolor='#2a3540',
-                           activebackground='#0a0d10', font=(FF,9),
+                           bg=PANEL, fg=DIM, selectcolor='#2a3540',
+                           activebackground=PANEL, font=(FF,9),
                            command=self._instrument_changed).pack(side='left')
 
-        tk.Label(bot, text='Tuning:', bg='#0a0d10', fg=DIM, font=(FF,9)
+        tk.Label(bot, text='Tuning:', bg=PANEL, fg=DIM, font=(FF,9)
                  ).pack(side='left', padx=(14,4))
-        self.tuning_cb = ttk.Combobox(bot, textvariable=self.tuning_var,
-                                       values=list(GUITAR_TUNINGS.keys()),
-                                       state='readonly', width=22)
-        self.tuning_cb.pack(side='left', padx=(0,14))
-        self.tuning_cb.bind('<<ComboboxSelected>>', lambda e: self._reset_string_highlights())
+        self._tuning_values = list(GUITAR_TUNINGS.keys())
+        self.tuning_btn = self._mini_btn(bot, self.tuning_var.get() + ' ▾', None, width_px=190)
+        self.tuning_btn.pack(side='left', padx=(0, 14))
+        self.tuning_btn.bind('<Button-1>', lambda e: self._choice_menu(
+            self.tuning_btn, self._tuning_values, self.tuning_var, self._reset_string_highlights))
+        self.tuning_var.trace_add('write', lambda *_a: self._safe_text(self.tuning_btn, self.tuning_var.get() + ' ▾'))
 
         # 6 string boxes: low E to high e, left to right
         STRING_LABELS = ['6\nE', '5\nA', '4\nD', '3\nG', '2\nB', '1\ne']
         self.str_boxes   = []
         self.str_labels  = []
-        str_frame = tk.Frame(bot, bg='#0a0d10'); str_frame.pack(side='left')
+        str_frame = tk.Frame(bot, bg=PANEL); str_frame.pack(side='left')
         for i in range(6):
             f = tk.Frame(str_frame, bg='#1a2128', width=48, height=34,
                          highlightthickness=1, highlightbackground='#2c333b')
@@ -4423,7 +5206,7 @@ class App(tk.Tk):
             self.str_labels.append(lbl)
 
         # cents-to-target label (shown next to string boxes)
-        self.str_cents_lbl = tk.Label(bot, text='', bg='#0a0d10', fg=DIM, font=(FF,9))
+        self.str_cents_lbl = tk.Label(bot, text='', bg=PANEL, fg=DIM, font=(FF,9))
         self.str_cents_lbl.pack(side='left', padx=8)
 
         self._draw_gauge(0)
@@ -4881,6 +5664,7 @@ class App(tk.Tk):
                 self._rec_stop()          # finish the take before its audio source goes away
             self.amp.stop()
             self.amp_btn.configure(text='▶  START AMP')
+            self.say('Amp stopped.')
         else:
             if sd is None:
                 messagebox.showerror('No audio', 'PortAudio not available.')
@@ -4914,6 +5698,7 @@ class App(tk.Tk):
             except Exception as e:
                 messagebox.showerror('Amp error', self._amp_error_text(e)); return
             self.amp_btn.configure(text='■  STOP AMP')
+            self.say('Amp started.', 'ok')
 
     def _device_host_api(self, dev_idx, is_input):
         """Host API name PortAudio will actually use for this device selector.
@@ -4960,7 +5745,7 @@ class App(tk.Tk):
     # ── TAB 2: Signal Chain ───────────────────────────────────
 
     def _build_amp_page(self, page):
-        """The Amp tile's page: the NAM model, the cabinet IRs and the EQ, as cards."""
+        """The Amp tile's page: the NAM model and the cabinet IRs (the EQ has its own tile and page, right after the amp)."""
         # ── NAM ──────────────────────────────────────────────
         nam_sec = self._pcard(page, 'NAM amp model  (.nam, WaveNet)')
         nam_row = tk.Frame(nam_sec, bg=PANEL); nam_row.pack(fill='x', padx=10, pady=6)
@@ -4979,6 +5764,56 @@ class App(tk.Tk):
                         ).pack(side='left', padx=10)
         self.nam_info = tk.Label(nam_sec, text='', bg=PANEL, fg=DIM, font=(FF,9))
         self.nam_info.pack(anchor='w', padx=10, pady=(0,4))
+
+        # ── 5-band EQ ────────────────────────────────────────
+        # Horizontal row of vertical faders, like a hardware graphic EQ
+        # pedal, rather than the old stacked horizontal-slider rows —
+        # easier to eyeball the overall curve at a glance.
+        eq_sec = self._pcard(self._static_pages['eq'], '5-band EQ')
+        eq_hdr = tk.Frame(eq_sec, bg=PANEL); eq_hdr.pack(fill='x', padx=10, pady=(4,0))
+        self.eq_on_var = tk.BooleanVar(value=True)
+        self.eq_on_var.trace_add('write', lambda *_a: self._lpd8_refresh_leds())
+        ttk.Checkbutton(eq_hdr, text='EQ Enabled', variable=self.eq_on_var,
+                        command=lambda: setattr(self.amp, 'eq_on', self.eq_on_var.get())
+                        ).pack(side='left')
+        ttk.Button(eq_hdr, text='Reset all', command=self._eq_reset).pack(side='left', padx=12)
+
+        fader_row = tk.Frame(eq_sec, bg=PANEL); fader_row.pack(padx=10, pady=(10,12))
+
+        def _fader(parent, label, lo, hi, default, cb, fg=FG):
+            col = tk.Frame(parent, bg=PANEL); col.pack(side='left', padx=10)
+            tk.Label(col, text=label, bg=PANEL, fg=fg, font=(FF,9),
+                     width=8, anchor='center').pack()
+            val_var = tk.StringVar(value=f'{default:+.0f} dB')
+            def _cmd(v):
+                fv = float(v)
+                val_var.set(f'{fv:+.0f} dB')
+                cb(fv)
+            # from_=hi, to=lo so the slider reads top=boost/bottom=cut,
+            # matching a real fader instead of ttk's default top=from_.
+            sl = self._scale(col, hi, lo, _cmd, default, length=140,
+                              orient='vertical')
+            sl.pack(pady=6)
+            tk.Label(col, textvariable=val_var, bg=PANEL, fg=DIM,
+                     font=(FF,9), width=8, anchor='center').pack()
+            return sl, val_var
+
+        self.eq_sliders = []
+        self.eq_val_vars = []
+        eq_bands = [('100 Hz', 0), ('400 Hz', 1), ('1 kHz', 2), ('2.5 kHz', 3), ('6 kHz', 4)]
+        for freq_str, idx in eq_bands:
+            sl, val_var = _fader(
+                fader_row, freq_str, -15, 15, 0,
+                lambda fv, i=idx: self._eq_band_changed(i, fv))
+            self.eq_sliders.append(sl)
+            self.eq_val_vars.append(val_var)
+
+        tk.Frame(fader_row, bg='#2c333b', width=1).pack(side='left', fill='y', padx=8)
+
+        self.eq_level_sl, self.eq_level_val = _fader(
+            fader_row, 'Level', -15, 15, 0, self._set_eq_level, fg=ACCENT)
+
+    # ── tone profiles ──────────────────────────────────────────
 
         # ── IR slots ─────────────────────────────────────────
         ir_sec = self._pcard(page, 'Cabinet IRs  (up to 5 slots, A/B between any two)')
@@ -5055,56 +5890,6 @@ class App(tk.Tk):
         self.ir_blend_lbl = tk.StringVar(value='50% A / 50% B')
         tk.Label(blend_row, textvariable=self.ir_blend_lbl, bg=PANEL, fg=DIM,
                  font=(FF,10), width=16).pack(side='left')
-
-        # ── 5-band EQ ────────────────────────────────────────
-        # Horizontal row of vertical faders, like a hardware graphic EQ
-        # pedal, rather than the old stacked horizontal-slider rows —
-        # easier to eyeball the overall curve at a glance.
-        eq_sec = self._pcard(page, '5-band EQ')
-        eq_hdr = tk.Frame(eq_sec, bg=PANEL); eq_hdr.pack(fill='x', padx=10, pady=(4,0))
-        self.eq_on_var = tk.BooleanVar(value=True)
-        self.eq_on_var.trace_add('write', lambda *_a: self._lpd8_refresh_leds())
-        ttk.Checkbutton(eq_hdr, text='EQ Enabled', variable=self.eq_on_var,
-                        command=lambda: setattr(self.amp, 'eq_on', self.eq_on_var.get())
-                        ).pack(side='left')
-        ttk.Button(eq_hdr, text='Reset all', command=self._eq_reset).pack(side='left', padx=12)
-
-        fader_row = tk.Frame(eq_sec, bg=PANEL); fader_row.pack(padx=10, pady=(10,12))
-
-        def _fader(parent, label, lo, hi, default, cb, fg=FG):
-            col = tk.Frame(parent, bg=PANEL); col.pack(side='left', padx=10)
-            tk.Label(col, text=label, bg=PANEL, fg=fg, font=(FF,9),
-                     width=8, anchor='center').pack()
-            val_var = tk.StringVar(value=f'{default:+.0f} dB')
-            def _cmd(v):
-                fv = float(v)
-                val_var.set(f'{fv:+.0f} dB')
-                cb(fv)
-            # from_=hi, to=lo so the slider reads top=boost/bottom=cut,
-            # matching a real fader instead of ttk's default top=from_.
-            sl = self._scale(col, hi, lo, _cmd, default, length=140,
-                              orient='vertical')
-            sl.pack(pady=6)
-            tk.Label(col, textvariable=val_var, bg=PANEL, fg=DIM,
-                     font=(FF,9), width=8, anchor='center').pack()
-            return sl, val_var
-
-        self.eq_sliders = []
-        self.eq_val_vars = []
-        eq_bands = [('100 Hz', 0), ('400 Hz', 1), ('1 kHz', 2), ('2.5 kHz', 3), ('6 kHz', 4)]
-        for freq_str, idx in eq_bands:
-            sl, val_var = _fader(
-                fader_row, freq_str, -15, 15, 0,
-                lambda fv, i=idx: self._eq_band_changed(i, fv))
-            self.eq_sliders.append(sl)
-            self.eq_val_vars.append(val_var)
-
-        tk.Frame(fader_row, bg='#2c333b', width=1).pack(side='left', fill='y', padx=8)
-
-        self.eq_level_sl, self.eq_level_val = _fader(
-            fader_row, 'Level', -15, 15, 0, self._set_eq_level, fg=ACCENT)
-
-    # ── tone profiles ──────────────────────────────────────────
 
     def _gather_profile_dict(self, name):
         """Collect everything that makes up 'a particular sound' into a
@@ -5597,10 +6382,11 @@ class App(tk.Tk):
         amp = self.amp
         missing = []
 
-        # A different profile ends Tank-G live mode: the pedal must not be left playing the old sound while SoloTone shows another.
+        # While live, a different profile is sent to the pedal (live mode restarts by itself); the pedal never goes back to
+        # its own preset in between, which could be much louder.
         if getattr(self, '_live_state', 'off') in ('live', 'starting'):
-            self._live_stop()
-            self._live_say('Live stopped: a different profile was loaded. Press Go live to play it on the pedal.')
+            self._live_stop(restart=True)          # stay live: the new profile is sent as soon as this one is applied
+            self._live_say('New profile: sending it to the pedal…')
 
         self._clear_nam()
         for idx in range(MAX_IR_SLOTS):
@@ -5716,6 +6502,9 @@ class App(tk.Tk):
         name = data.get('name') or pathlib.Path(path).stem
         self._current_profile_path = path
         self._set_profile_label(name)
+        self._mark_profile_clean()
+        if path:
+            self._recent_add(path)
 
         if missing:
             missing_str = '\n'.join(f'  • {m}' for m in missing)
@@ -5736,7 +6525,11 @@ class App(tk.Tk):
             initialfile=default_name + PROFILE_EXT,
             defaultextension=PROFILE_EXT,
             filetypes=[('SoloTone Profile', f'*{PROFILE_EXT}'), ('All files', '*.*')])
-        if not path: return
+        if not path: return False
+        return self._save_profile_to(path)
+
+    def _save_profile_to(self, path):
+        """Write the current rig to path as a profile. Returns True when it was saved."""
         self._last_profile_dir = str(pathlib.Path(path).parent)
         name = pathlib.Path(path).stem
         data = self._gather_profile_dict(name)
@@ -5745,9 +6538,67 @@ class App(tk.Tk):
                 json.dump(data, f, indent=2)
         except Exception as e:
             messagebox.showerror('Save failed', str(e))
-            return
+            return False
         self._current_profile_path = path
         self._set_profile_label(name)
+        self._mark_profile_clean()
+        self._recent_add(path)
+        self.say(f'Saved "{name}".', 'ok')
+        return True
+
+    def _profile_signature(self):
+        try:
+            return json.dumps(self._gather_profile_dict(''), sort_keys=True, default=str)
+        except Exception:
+            return None
+
+    def _mark_profile_clean(self):
+        """Remember the rig as it is now, so quitting can tell whether anything changed since the last load or save."""
+        self._profile_baseline = self._profile_signature()
+
+    def _profile_dirty(self):
+        base = getattr(self, '_profile_baseline', None)
+        return base is not None and self._profile_signature() not in (None, base)
+
+    def _new_profile(self):
+        """A blank rig that belongs to no file yet: no capture or IRs, pedals at factory settings (all off), EQ flat.
+        The guitar tuning and controller mappings stay as they are. Unsaved changes are asked about first."""
+        if not self._confirm_unsaved('starting a new profile', 'discard them'):
+            return
+        _trail('new profile')
+        prev = None
+        if getattr(self, '_profile_baseline', None) is not None:
+            try:
+                prev = (self._gather_profile_dict(self.profile_lbl.cget('text')), self._current_profile_path,
+                        self._profile_baseline)
+            except Exception:
+                prev = None
+        blank = {
+            'name': 'New profile', 'notes': '', 'nam_path': None, 'ir_paths': [None] * MAX_IR_SLOTS, 'ir_active': -1,
+            'ir_labels': [''] * MAX_IR_SLOTS, 'eq_on': True, 'eq_band_gains': [0.0] * len(self.eq_sliders), 'eq_level': 0.0,
+            'gate_threshold': 0.01, 'in_gain': 1.0, 'out_gain': 1.0, 'hum_on': False,
+            'pedals': {'order': list(DEFAULT_PEDAL_ORDER)},
+        }
+        self._apply_profile(blank, None)
+        self.say('New blank profile. Use Save to give it a name.', 'ok', 10,
+                 action=('Undo', lambda: self._undo_profile_load(prev)) if prev else None)
+
+    def _confirm_unsaved(self, doing='quitting', no_means='quit without saving'):
+        """Ask what to do with unsaved changes. Returns True when `doing` may go ahead."""
+        if not self._profile_dirty():
+            return True
+        what = ('"%s"' % pathlib.Path(self._current_profile_path).stem) if self._current_profile_path else 'this rig'
+        ans = messagebox.askyesnocancel(
+            'Unsaved changes',
+            f'You have unsaved changes to {what}.\n\nSave them before {doing}?\n\n'
+            f'Yes: save.   No: {no_means}.   Cancel: go back.')
+        if ans is None:
+            return False
+        if ans:
+            if self._current_profile_path:
+                return self._save_profile_to(self._current_profile_path)
+            return bool(self._save_profile())
+        return True
 
     def _load_profile(self):
         path = filedialog.askopenfilename(
@@ -5769,7 +6620,23 @@ class App(tk.Tk):
         if not isinstance(data, dict) or 'solotone_profile' not in data:
             messagebox.showerror('Load failed', 'Not a valid SoloTone profile file.')
             return
+        # remember the rig that was up, so a mis-click can be undone
+        prev = None
+        if getattr(self, '_profile_baseline', None) is not None:
+            try:
+                prev = (self._gather_profile_dict(self.profile_lbl.cget('text')), self._current_profile_path,
+                        self._profile_baseline)
+            except Exception:
+                prev = None
         self._apply_profile(data, path)
+        name = data.get('name') or pathlib.Path(path).stem
+        self.say(f'Loaded "{name}".', 'ok', 10, action=('Undo', lambda: self._undo_profile_load(prev)) if prev else None)
+
+    def _undo_profile_load(self, prev):
+        d, path, base = prev
+        self._apply_profile(d, path)
+        self._profile_baseline = base
+        self.say('Went back to the previous rig.', 'ok')
 
     # ── per-pedal mini-presets ───────────────────────────────
     # Same JSON-file idea as Tone Profiles, scoped to one pedal's own
@@ -5947,9 +6814,7 @@ class App(tk.Tk):
         on = self.ir_blend_on_var.get()
         a, b = self.ir_ab_a.get(), self.ir_ab_b.get()
         if on and (a < 0 or b < 0 or not self.amp.ir_loaded[a] or not self.amp.ir_loaded[b]):
-            messagebox.showwarning('Blend needs A and B',
-                'Set both an A and a B slot (the A/B buttons on two loaded '
-                'IR rows) before enabling Blend.')
+            self.say('Blend needs an A and a B slot: use the A/B buttons on two loaded IR rows first.', 'warn', 10)
             self.ir_blend_on_var.set(False)
             return
         self.amp.ir_blend_a = a
@@ -6121,8 +6986,7 @@ class App(tk.Tk):
         if self._rec is not None:
             return True
         if not self.amp.running:
-            messagebox.showinfo('Start the amp first',
-                                'Press START AMP (top left), then record.')
+            self.say('Start the amp first (top left), then record.', 'warn')
             return False
         if not self._rec_dir:
             if self._rec_choose_folder() is None:
@@ -6165,6 +7029,8 @@ class App(tk.Tk):
                                    f'{rec.dropped} audio blocks were dropped because the disk could not '
                                    'keep up. The take has gaps.')
         self._rec_update_status()
+        if not rec.error and not rec.dropped:
+            self.say(f'Take saved: {secs:.1f} s.', 'ok', 10)
 
     def _rec_last_take(self):
         return self._rec_takes[-1] if self._rec_takes else None
@@ -6230,10 +7096,10 @@ class App(tk.Tk):
     def _rec_open_take(self, which):
         t = self._rec_selected_take()
         if not t:
-            messagebox.showinfo('No takes yet', 'Record something first.'); return
+            self.say('No takes yet: record something first.', 'warn'); return
         path = t.get(which)
         if not path:
-            messagebox.showinfo('No dry file', 'That take was recorded without the dry track.'); return
+            self.say('That take was recorded without the dry track.', 'warn'); return
         if not open_with_default_app(path):
             messagebox.showerror('Cannot open', f'Could not open\n{path}')
 
@@ -6270,6 +7136,7 @@ class App(tk.Tk):
             self._rec_meter_db = max(db, self._rec_meter_db - 1.5)
             if peak > 1.0:
                 self._rec_clip_until = now + 1.5
+                self._clip_note()
             self._rec_draw_meter(self._rec_meter_db, now < getattr(self, '_rec_clip_until', 0.0))
             rec = self._rec
             if rec is not None:
@@ -6368,6 +7235,26 @@ class App(tk.Tk):
                                       font=(FF, 10), anchor='w', justify='left', wraplength=700)
         self.tg_status_lbl.pack(fill='x', padx=10, pady=(2, 8))
 
+        fsec = self._sec(inner, 'Footswitches')
+        fr = tk.Frame(fsec, bg=PANEL); fr.pack(fill='x', padx=10, pady=(8, 2))
+        self.tg_fs_var = tk.StringVar(value='')
+        self._tg_fs_now = ''                                    # what the pedal last reported
+        self._tg_fs_ask = None
+        self.tg_fs_btns = []
+        for key, text in (('factory', 'Factory  (tap picks a preset)'), ('scenes', 'Scenes  (tap picks scene A to D)')):
+            b = ttk.Radiobutton(fr, text=text, value=key, variable=self.tg_fs_var,
+                                command=lambda k=key: self._tg_fs_pick(k))
+            b.pack(side='left', padx=(0, 18))
+            self.tg_fs_btns.append(b)
+        self.tg_fs_lbl = tk.Label(fsec, text='', bg=PANEL, fg=ACCENT, font=(FF, 9), anchor='w')
+        self.tg_fs_lbl.pack(fill='x', padx=10)
+        tk.Label(fsec,
+                 text='Saved on the pedal, so it works without SoloTone. Scenes: tap 1 to 4 for scene A to D; hold 1 '
+                      'for the previous preset, 2 for the tuner, 3 for tap tempo, 4 for the next preset. In Scenes the '
+                      'pedal\'s knobs no longer edit the sound (only Master).',
+                 bg=PANEL, fg=DIM, font=(FF, 9), anchor='w', justify='left', wraplength=700
+                 ).pack(fill='x', padx=10, pady=(2, 8))
+
         dest = self._sec(inner, 'Send the current sound')
         self.tg_sound_lbl = tk.Label(dest, text='', bg=PANEL, fg=ACCENT, font=(FF, 10), anchor='w')
         self.tg_sound_lbl.pack(fill='x', padx=10, pady=(8, 2))
@@ -6398,7 +7285,7 @@ class App(tk.Tk):
         self.tg_log.configure(yscrollcommand=lsb.set)
         self.tg_log.pack(side='left', fill='x', expand=True)
         lsb.pack(side='left', fill='y')
-        self._tg_btns = [self.tg_read_btn, self.tg_save_btn, self.tg_play_btn]
+        self._tg_btns = [self.tg_read_btn, self.tg_save_btn, self.tg_play_btn] + self.tg_fs_btns
 
         self._tg_refresh_ports()
         self._tg_fill_slots()
@@ -6423,6 +7310,267 @@ class App(tk.Tk):
                 self.tg_port_var.set(label)
                 return True
         return False
+
+    # ── status bar: one line at the very bottom, and a short history of what the program said ──
+
+    STATUS_COLORS = {'info': '#8aa0b0', 'ok': '#4ade80', 'warn': '#ffd166', 'bad': '#ff6b6b'}
+
+    def _build_statusbar(self):
+        self._status_hist = collections.deque(maxlen=50)
+        self._status_until = 0.0
+        self._status_action = None
+        self._status_hist_win = None
+        bar = tk.Frame(self, bg='#06080a')
+        bar.pack(side='bottom', fill='x')
+        self.status_dot = tk.Label(bar, text='●', bg='#06080a', fg=self.STATUS_COLORS['info'], font=(FF, 9))
+        self.status_dot.pack(side='left', padx=(10, 4))
+        self.status_lbl = tk.Label(bar, text='', bg='#06080a', fg=DIM, font=(FF, 9), anchor='w', cursor='hand2')
+        self.status_lbl.pack(side='left', fill='x', expand=True, pady=2)
+        self.status_act = tk.Label(bar, text='', bg='#06080a', fg=ACCENT, font=(FF, 9, 'underline'), cursor='hand2')
+        self.status_act.pack(side='left', padx=(0, 6))
+        self.status_act.bind('<Button-1>', lambda e: self._status_run_action())
+        hist = tk.Label(bar, text='history ▴', bg='#06080a', fg=DIM, font=(FF, 8), cursor='hand2')
+        hist.pack(side='right', padx=10)
+        for w in (hist, self.status_lbl):
+            w.bind('<Button-1>', lambda e: self._status_history())
+        self.after(300, self._status_tick)
+
+    def say(self, text, kind='info', ttl=8.0, action=None):
+        """Show one line in the status bar. kind: info / ok / warn / bad. action=(label, fn) adds a link (e.g. Undo)."""
+        text = ' '.join(str(text).split())
+        try:
+            self._status_hist.append((time.strftime('%H:%M:%S'), kind, text))
+            self._status_until = time.monotonic() + (ttl if kind != 'bad' else max(ttl, 12.0))
+            self._status_action = action
+            self.status_lbl.configure(text=text, fg=FG if kind != 'info' else DIM)
+            self.status_dot.configure(fg=self.STATUS_COLORS.get(kind, self.STATUS_COLORS['info']))
+            self.status_act.configure(text=action[0] if action else '')
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _status_run_action(self):
+        act, self._status_action = self._status_action, None
+        try:
+            self.status_act.configure(text='')
+        except tk.TclError:
+            pass
+        if act:
+            try:
+                act[1]()
+            except Exception as e:
+                self.say(f'That did not work: {e}', 'bad')
+
+    def _status_idle_text(self):
+        bits = []
+        if self.amp.running:
+            lat = ''
+            try:
+                li, lo = self.amp.stream.latency
+                lat = f'{(li + lo) * 1000:.0f} ms round trip'
+            except Exception:
+                pass
+            bits.append('Amp running' + (f' · {lat}' if lat else ''))
+            if self.amp.xruns:
+                bits.append(f'{self.amp.xruns} dropouts')
+        else:
+            bits.append('Amp stopped. Press START AMP to play.')
+        if getattr(self, '_tg_present', False):
+            bits.append('Tank-G connected' + (' · LIVE' if self._live_state == 'live' else ''))
+        return '  ·  '.join(bits)
+
+    def _status_tick(self):
+        try:
+            if time.monotonic() >= self._status_until:
+                self._status_action = None
+                self.status_act.configure(text='')
+                self.status_lbl.configure(text=self._status_idle_text(), fg=DIM)
+                self.status_dot.configure(fg='#3a4650' if not self.amp.running else self.STATUS_COLORS['ok'])
+            self._update_title()
+            self._audio_watch()
+        except (tk.TclError, AttributeError):
+            pass
+        self.after(1000, self._status_tick)
+
+    def _status_history(self):
+        w = self._status_hist_win
+        if w is not None and w.winfo_exists():
+            w.lift(); return
+        w = self._status_hist_win = tk.Toplevel(self)
+        w.title('Messages')
+        w.configure(bg=BG)
+        w.geometry('620x320')
+        txt = tk.Text(w, bg=PANEL, fg=FG, font=(FF, 9), bd=0, wrap='word', padx=8, pady=6)
+        txt.pack(fill='both', expand=True)
+        for col in self.STATUS_COLORS:
+            txt.tag_configure(col, foreground=self.STATUS_COLORS[col])
+        for t, kind, msg in reversed(self._status_hist):
+            txt.insert('end', f'{t}  ', 'info')
+            txt.insert('end', msg + '\n', kind)
+        if not self._status_hist:
+            txt.insert('end', 'Nothing yet.')
+        txt.configure(state='disabled')
+
+    def _update_title(self):
+        name = ''
+        try:
+            name = self.profile_lbl.cget('text')
+        except tk.TclError:
+            pass
+        if name and name != 'No profile loaded':
+            t = f'{"* " if self._profile_dirty() else ""}{name}  -  SoloTone  v{VERSION_FULL}'
+        else:
+            t = f'{"* " if self._profile_dirty() else ""}SoloTone  v{VERSION_FULL}'
+        if t != self.title():
+            self.title(t)
+
+    def _audio_watch(self):
+        """The audio device went away (unplugged, driver reset): say so instead of going silent."""
+        a = self.amp
+        stream = a.stream
+        if a.running and stream is not None and getattr(stream, 'active', True) is False:
+            try:
+                if self._rec is not None:
+                    self._rec_stop()
+            except Exception:
+                pass
+            a.stop()
+            self.amp_btn.configure(text='▶  START AMP')
+            self.say('Audio stopped: the sound device was disconnected or reset. Reconnect it and press START AMP.', 'bad', 20)
+
+    def _clip_note(self):
+        now = time.monotonic()
+        if now - getattr(self, '_clip_said', 0.0) > 15.0:
+            self._clip_said = now
+            self.say('Output is clipping. Lower Output Gain (or an Input Gain / drive) to keep it clean.', 'warn', 10)
+
+    # ── hover tips ──
+    def _tip(self, widget, text):
+        """A small hover tip under a widget (also works on disabled ones)."""
+        state = {'w': None}
+
+        def show(_e=None):
+            if state['w'] is not None:
+                return
+            t = tk.Toplevel(self)
+            t.overrideredirect(True)
+            try: t.attributes('-topmost', True)
+            except tk.TclError: pass
+            tx = text() if callable(text) else text
+            tk.Label(t, text=tx, bg='#2a2f36', fg=FG, font=(FF, 9), padx=8, pady=3,
+                     highlightthickness=1, highlightbackground='#4a5a66').pack()
+            t.geometry('+%d+%d' % (widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height() + 4))
+            state['w'] = t
+
+        def hide(_e=None):
+            t, state['w'] = state['w'], None
+            if t is not None:
+                try: t.destroy()
+                except tk.TclError: pass
+        widget.bind('<Enter>', show, add='+')
+        widget.bind('<Leave>', hide, add='+')
+        widget.bind('<Button-1>', hide, add='+')
+
+    # ── recent profiles, Ctrl+S / Ctrl+O ──
+    def _recent_add(self, path):
+        try:
+            path = str(path)
+            rec = [r for r in getattr(self, '_recent_profiles', []) if r != path]
+            self._recent_profiles = ([path] + rec)[:10]
+        except Exception:
+            pass
+
+    def _recent_menu(self, event=None):
+        m = tk.Menu(self, tearoff=0)
+        items = [r for r in getattr(self, '_recent_profiles', []) if pathlib.Path(r).is_file()]
+        if not items:
+            m.add_command(label='No recent profiles yet', state='disabled')
+        for r in items:
+            m.add_command(label=pathlib.Path(r).stem, command=lambda r=r: self._load_profile_path(r))
+        try:
+            x, y = (event.x_root, event.y_root) if event is not None else (self.winfo_pointerx(), self.winfo_pointery())
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
+
+    def _quick_save(self):
+        if self._current_profile_path:
+            if self._save_profile_to(self._current_profile_path):
+                self.say(f'Saved "{pathlib.Path(self._current_profile_path).stem}".', 'ok')
+        else:
+            self._save_profile()
+        return 'break'
+
+    def _quick_open(self):
+        self._load_profile()
+        return 'break'
+
+    def _safe_text(self, widget, text):
+        try:
+            widget.configure(text=text)
+        except tk.TclError:
+            pass
+
+    def _choice_menu(self, anchor, values, var, after=None):
+        """Pop a menu of choices under a button and put the pick into var (used instead of drop-down boxes)."""
+        m = tk.Menu(self, tearoff=0, bg='#1c1c1c', fg=FG, activebackground=ACCENT, activeforeground='#0a0a0a',
+                    bd=0, font=(FF, 10))
+        cur = var.get()
+        for v in values:
+            m.add_command(label=('✓  ' if v == cur else '     ') + v,
+                          command=lambda v=v: (var.set(v), after() if after else None))
+        try:
+            m.tk_popup(anchor.winfo_rootx(), anchor.winfo_rooty() + anchor.winfo_height() + 2)
+        finally:
+            m.grab_release()
+
+    def _tuner_panel_set(self, open_):
+        """Fold the tuner and tuning rows away into the Tuner button (it stays on every page); the tuner keeps running.
+        Opening it makes the window taller by the panel's height (and folding it gives that height back), so the amp and IR
+        panel on the Rig tab is not squeezed out of view."""
+        want = bool(open_)
+        was = getattr(self, '_tuner_open', None)
+        self._tuner_open = want
+        try:
+            if want:
+                self._tuner_panel.pack(fill='x')
+            else:
+                self._tuner_panel.pack_forget()
+            self.tuner_fold_btn.configure(text='Tuner ▴' if want else 'Tuner ▾')
+            if was is not None and was != want and self.state() == 'normal':
+                self.update_idletasks()
+                grow = getattr(self, '_tuner_grew', 0)
+                w, h = self.winfo_width(), self.winfo_height()
+                if want:
+                    ph = self._tuner_panel.winfo_reqheight()
+                    room = max(0, self.winfo_screenheight() - 80 - h)         # never past the bottom of the screen
+                    add = min(ph, room)
+                    self._tuner_grew = add
+                    if add:
+                        self.geometry(f'{w}x{h + add}')
+                elif grow:
+                    self._tuner_grew = 0
+                    self.geometry(f'{w}x{max(self.minsize()[1], h - grow)}')
+        except tk.TclError:
+            pass
+
+    def _tg_title_poll(self):
+        """Header word TANK-G turns green while the pedal is plugged in (checked every few seconds, without opening the port)."""
+        try:
+            if not (getattr(self, '_tg_busy', False) or self._live_state in ('live', 'starting')):
+                self._tg_present = any(p[2] for p in self._tankg.find_ports())
+            elif not hasattr(self, '_tg_present'):
+                self._tg_present = True
+            if getattr(self, '_tg_prev_present', None) is not None and self._tg_prev_present != self._tg_present:
+                self.say('Tank-G connected.' if self._tg_present else 'Tank-G disconnected.',
+                         'ok' if self._tg_present else 'warn')
+            self._tg_prev_present = self._tg_present
+            self.tg_title.configure(fg='#4ade80' if self._tg_present else DIM)
+            # no pedal: Go live is greyed out (a hover tip says why); once live it stays usable so it can be stopped
+            idle = self._live_state in ('off', 'error')
+            self.live_btn.configure(state='disabled' if (idle and not self._tg_present) else 'normal')
+        except Exception:
+            pass
+        self.after(3000, self._tg_title_poll)
 
     def _tg_refresh_ports(self):
         try:
@@ -6474,6 +7622,7 @@ class App(tk.Tk):
         try: self.tg_status_lbl.configure(text=text, fg=RED if bad else FG)
         except tk.TclError: pass
         self._lib_tg_say(text, bad)             # the Library page shows the same line next to its button
+        self.say('Tank-G: ' + text, 'bad' if bad else 'info')
 
     def _tg_logline(self, text):
         try:
@@ -6503,6 +7652,55 @@ class App(tk.Tk):
             self._tg_q.put(('err_read', str(e)))
         self._tg_q.put(('done',))
 
+    # footswitch layout ---------------------------------------------------
+    def _tg_fs_show(self, layout):
+        self._tg_fs_now = layout or ''
+        self.tg_fs_var.set(self._tg_fs_now)                     # 'custom' ticks neither button
+        self.tg_fs_lbl.configure(text='The pedal has footswitch actions of its own (custom).'
+                                 if layout == 'custom' else '')
+
+    def _tg_fs_pick(self, name):
+        if self._tg_busy or name == self._tg_fs_now:
+            self.tg_fs_var.set(self._tg_fs_now)
+            return
+        dev = self._tg_port_device()
+        what = {'factory': 'Taps pick presets A to D, as the pedal came.',
+                'scenes': 'Taps pick scenes A to D. Presets are reached by holding footswitch 1 or 4.'}[name]
+        if not dev or not messagebox.askyesno(
+                'Tank-G footswitches',
+                f'Set the pedal\'s footswitches to {name.title()} and save it on the pedal?\n\n{what}\n\n'
+                'Saving also keeps any other unsaved pedal-wide setting (output EQ, high-pass, lights).'):
+            self.tg_fs_var.set(self._tg_fs_now)
+            if not dev:
+                self._tg_status('Pick the pedal\'s USB port first.', bad=True)
+            return
+        self._tg_fs_start(dev, name, False)
+
+    def _tg_fs_start(self, dev, name, replace_custom):
+        self._tg_set_busy(True, 'Setting the footswitches…')
+        threading.Thread(target=self._tg_fs_worker, args=(dev, name, replace_custom), daemon=True).start()
+
+    def _tg_fs_worker(self, dev, name, replace_custom):
+        try:
+            got = self._tankg.set_footswitch_layout(dev, name, replace_custom=replace_custom)
+            self._tg_q.put(('fs_custom', dev, name) if got == 'custom' else ('fs', got))
+        except Exception as e:
+            self._tg_q.put(('err_fs', str(e)))
+        self._tg_q.put(('done',))
+
+    def _tg_fs_replace(self):
+        """Choosing Scenes would overwrite the player's own footswitch actions: ask first."""
+        dev, name = self._tg_fs_ask
+        self._tg_fs_ask = None
+        if messagebox.askyesno(
+                'Replace your footswitch actions?',
+                'The pedal holds footswitch actions of your own. Scenes replaces them, and this can\'t be undone '
+                'from SoloTone.\n\nReplace them?', icon='warning', default='no'):
+            self._tg_fs_start(dev, name, True)
+        else:
+            self.tg_fs_var.set(self._tg_fs_now)
+            self._tg_status('Footswitches left as they were.')
+
     # sending -----------------------------------------------------------
     def _tg_play(self):
         if self._tg_busy:
@@ -6525,7 +7723,7 @@ class App(tk.Tk):
         api = self._tankg
         n = self.tg_slot_box.current()
         if n < 0:
-            messagebox.showinfo('Pick a slot', 'Choose a preset slot first.')
+            self.say('Choose a preset slot first.', 'warn')
             return
         used = self._tg_state['presets']
         name = self._rec_profile_name() if self._current_profile_path else 'SoloTone'
@@ -6546,9 +7744,10 @@ class App(tk.Tk):
             overwrite = True
         self._tg_start(self._tg_port_device(), save=True, slot=n, overwrite=overwrite)
 
-    def _tg_start(self, dev, save, slot, overwrite):
+    def _tg_start(self, dev, save, slot, overwrite, profile=None):
         self._tg_refresh_sound()
-        profile = self._gather_profile_dict(self._rec_profile_name() if self._current_profile_path else 'SoloTone')
+        if profile is None:
+            profile = self._gather_profile_dict(self._rec_profile_name() if self._current_profile_path else 'SoloTone')
         try:
             self.tg_log.configure(state='normal'); self.tg_log.delete('1.0', 'end'); self.tg_log.configure(state='disabled')
         except tk.TclError:
@@ -6581,13 +7780,17 @@ class App(tk.Tk):
                 if kind == 'log':
                     self._tg_logline(item[1])
                 elif kind == 'prog':
+                    self._live_pct = item[1]
                     self.tg_prog.configure(value=item[1] * 100)
+                    if getattr(self, '_live_state', 'off') == 'starting':
+                        self._live_paint()                 # the top-bar bar and percentage follow every step
                     if item[2]:
                         self._tg_status(item[2] + '…')
                 elif kind == 'state':
                     self._tg_state = item[1]
                     s = item[1]
                     self._tg_fill_slots()
+                    self._tg_fs_show(s.get('layout'))
                     self._tg_status(f'Connected. {len(s["presets"])} preset(s), {len(s["caps"])} of {s["cap_slots"]} '
                                     f'capture slots and {len(s["irs"])} of {s["ir_slots"]} IR slots in use.')
                 elif kind == 'ok':
@@ -6599,6 +7802,15 @@ class App(tk.Tk):
                     else:
                         self._tg_status('Playing on the pedal (nothing was saved).')
                         self._tg_logline('Done. Nothing was saved to the pedal.')
+                elif kind == 'fs':
+                    self._tg_fs_show(item[1])
+                    self._tg_status(f'Footswitches are now {item[1].title()}, saved on the pedal.')
+                elif kind == 'fs_custom':
+                    self._tg_fs_ask = item[1:]
+                elif kind == 'err_fs':
+                    self.tg_fs_var.set(self._tg_fs_now)
+                    self._tg_status(item[1], bad=True)
+                    messagebox.showerror('Tank-G', item[1])
                 elif kind == 'err_read':
                     self._tg_after_read = None
                     self._tg_status(item[1], bad=True)
@@ -6608,7 +7820,12 @@ class App(tk.Tk):
                     messagebox.showerror('Tank-G', item[1])
                 elif kind == 'done':
                     self._tg_set_busy(False)
-                    if self._tg_after_read == 'save' and self._tg_state is not None:
+                    if self._tg_fs_ask:
+                        self._tg_fs_replace()
+                    elif self._tg_after_read == 'libcopy' and self._tg_state is not None:
+                        self._tg_after_read = None
+                        self._lib_copy_confirm()
+                    elif self._tg_after_read == 'save' and self._tg_state is not None:
                         self._tg_after_read = None
                         self._tg_confirm_and_send()
                     elif self._tg_reread:
@@ -6652,7 +7869,7 @@ class App(tk.Tk):
             self._tg_refresh_ports()
             dev = self._tg_port_device()
             if not dev or not self.tg_port_var.get().endswith('(Tank-G)'):
-                self._live_say('No Tank-G found. Plug it in and close the UltraRig page.', bad=True)
+                self._live_say('No Tank-G found. Plug it in and close the UltraRig page.', bad=True, short='no Tank-G')
                 return
 
             def run():
@@ -6668,25 +7885,40 @@ class App(tk.Tk):
 
     def _live_toggle(self):
         if self._live_state in ('off', 'error'):
-            self._live_start()
+            if self._confirm_live():
+                self._live_start()
         elif self._live_state == 'live':
             self._live_stop()
 
-    def _live_say(self, text, bad=False):
+    def _live_say(self, text, bad=False, short=None):
+        """The full text goes to the Tank-G tab and the Library; the top bar only has room for a few words (`short`, or a
+        pointer to the tab when the message is long)."""
         try:
             if bad or self._live_state != 'live':
-                self.live_lbl.configure(text=text, fg=RED if bad else FG)
+                top = short if short is not None else (text if len(text) <= 12 else ('see Settings' if bad else ''))
+                self.live_lbl.configure(text=top, fg=RED if bad else FG)
         except (tk.TclError, AttributeError):
             pass
         self._lib_tg_say(text, bad)
+        self.say(text, 'bad' if bad else 'info')
 
     def _live_paint(self):
         st = self._live_state
         label = {'off': 'Go live', 'starting': 'Sending…', 'live': 'LIVE', 'stopping': 'Stopping…', 'error': 'Retry'}[st]
         try:
+            if st == 'starting':
+                label = 'Sending %d%%' % round(self._live_pct * 100)
             self.live_btn.configure(text=label, fg={'live': '#ff5a5a', 'error': RED}.get(st, FG))
-            self.live_lbl.configure(text={'off': '', 'starting': 'sending', 'live': '', 'stopping': '', 'error': 'stopped'}[st],
+            self.live_lbl.configure(text={'off': '', 'starting': '', 'live': '', 'stopping': '', 'error': 'stopped'}[st],
                                     fg=DIM if st != 'error' else RED)
+            bar = self.live_bar
+            if st == 'starting':
+                if not bar.winfo_ismapped():
+                    bar.pack(side='left', padx=(8, 0), before=self.live_lbl)
+                bar.delete('all')
+                bar.create_rectangle(0, 0, 86 * max(0.0, min(1.0, self._live_pct)), 10, fill='#e0a030', outline='')
+            elif bar.winfo_ismapped():
+                bar.pack_forget()
             bulb, glow = {'live': ('#ff2a2a', '#5a1414'), 'starting': ('#e0a030', '#4a3410'), 'stopping': ('#e0a030', '#4a3410')
                           }.get(st, ('#3a2024', ''))
             self.live_light.itemconfigure(self._live_bulb, fill=bulb)
@@ -6709,13 +7941,15 @@ class App(tk.Tk):
             return
         if getattr(self, '_tg_busy', False):
             return
-        # Nothing to play yet: a pedal board with no amp capture, or nothing loaded and nothing switched on
+        # Something has to be set up: an amp capture, or at least one pedal on. A profile with no capture (pedals only) is fine:
+        # the pedal then keeps whichever capture it already has loaded.
         pedals_on = any(getattr(self.amp.pedals, f) for f in PEDAL_PROFILE_FIELDS if f.endswith('_on'))
-        if not self._current_nam_path:
-            self._live_say('Load a profile or an amp capture first: there is no amp model to play on the pedal.', bad=True)
+        if not self._current_nam_path and not pedals_on:
+            self._live_say('Nothing to play yet: load a profile that has an amp capture or some pedals switched on.', bad=True,
+                           short='nothing set')
             return
-        if not self._current_profile_path and not pedals_on:
-            self._live_say('Load a profile (or switch some pedals on) first: nothing is set up to play.', bad=True)
+        if not self._current_nam_path and not self._current_profile_path:
+            self._live_say('Load a profile first (or an amp capture): nothing is loaded to play.', bad=True, short='no profile')
             return
         self._tg_refresh_ports()
         dev = self._tg_port_device()
@@ -6723,26 +7957,51 @@ class App(tk.Tk):
             dev = None
             self._live_state = 'error'
             self._live_paint()
-            self._live_say('No Tank-G found. Plug it in and close the UltraRig page.', bad=True)
+            self._live_say('No Tank-G found. Plug it in and close the UltraRig page.', bad=True, short='no Tank-G')
             return
         profile = self._gather_profile_dict(self._rec_profile_name() if self._current_profile_path else 'SoloTone')
         self._live_state = 'starting'
-        self._live_sig, self._live_last, self._live_seen = self._live_sig_now(), self._scene_snapshot(), None
+        self._live_pct = 0.0
+        self._live_sig, self._live_last, self._live_seen = self._live_sig_now(), (self._scene_snapshot(), self._scene_active), None
         while not self._live_q.empty():
             self._live_q.get_nowait()
         self._live_paint()
         self._tg_set_busy(True, 'Tank-G live mode is on: stop it to use this tab. Sending the sound…')
-        threading.Thread(target=self._live_worker, args=(dev, profile), daemon=True).start()
+        self._live_thread = threading.Thread(target=self._live_worker, args=(dev, profile), daemon=True)
+        self._live_thread.start()
 
     def _live_worker(self, dev, profile):
         ses = None
+        moved = None
         try:
             ses = self._tankg.LiveSession(dev, audio_loader=ir_to_48k_mono, log=lambda s: self._tg_q.put(('log', s)),
                                           progress=lambda f, s='': self._tg_q.put(('prog', f, s)))
             ses.start(profile)
             self._live_ev.put(('live', dev))
+            watch = getattr(ses, 'moved', None)           # notices a footswitch loading another preset on the pedal
+            pressed = getattr(ses, 'pressed', None)       # footswitches that pick scenes
+            if watch:
+                watch()
+                if pressed:
+                    pressed()
+            checked = time.monotonic()
             while True:
-                item = self._live_q.get()
+                try:
+                    item = self._live_q.get(timeout=0.15)
+                except queue.Empty:
+                    item = None
+                # checked when idle, and always before anything is sent: changes must never land on another preset
+                if watch and (item is None or item[0] == 'sync') and (item or time.monotonic() - checked >= 0.25):
+                    moved = watch()
+                    checked = time.monotonic()
+                    if moved:
+                        self._live_ev.put(('footswitch',) + tuple(moved))
+                        break
+                    k = pressed() if pressed else None
+                    if k is not None:
+                        self._live_ev.put(('scene', k))
+                if item is None:
+                    continue
                 while not self._live_q.empty() and item[0] == 'sync':       # only the latest state matters
                     nxt = self._live_q.get_nowait()
                     if nxt[0] != 'sync':
@@ -6761,11 +8020,37 @@ class App(tk.Tk):
             self._live_ev.put(('err', str(e)))
         finally:
             if ses is not None:
+                self._live_prev = (dev, getattr(ses, 'prev', None))
+                if moved:
+                    pass                               # the player chose a preset on the pedal: leave it there
+                elif not self._live_restart:           # a restart (new profile, new capture) keeps the live sound until the next one
+                    try:                               # leave the pedal on the preset it was on before Go live
+                        note = ses.restore()
+                        if note:
+                            self._live_ev.put(('restored', note))
+                    except Exception:
+                        pass
                 try:
                     ses.close()
                 except Exception:
                     pass
             self._live_ev.put(('ended',))
+
+    def _live_restore_async(self):
+        dev, prev = getattr(self, '_live_prev', (None, None))
+        if not dev or not prev:
+            return
+
+        def run():
+            try:
+                ses = self._tankg.LiveSession(dev)
+                ses.prev = prev
+                note = ses.restore()
+                if note:
+                    self._live_ev.put(('restored', note))
+            except Exception:
+                pass
+        threading.Thread(target=run, daemon=True).start()
 
     def _live_stop(self, restart=False):
         if self._live_state in ('off', 'error'):
@@ -6787,6 +8072,21 @@ class App(tk.Tk):
                     self._live_paint()
                     self._live_say('Live on ' + ev[1] + '. Nothing is stored on the pedal.')
                     self._tg_status('Tank-G live mode is on: stop it to use this tab.')
+                elif ev[0] == 'scene':
+                    if self._live_state == 'live':
+                        self._scene_select(ev[1])
+                elif ev[0] == 'footswitch':
+                    self._live_restart = False
+                    self._live_state = 'stopping'
+                    self._live_paint()
+                    slot, name = ev[1], ev[2]
+                    where = ('preset %s%s' % (self._tankg.slot_label(slot), " '%s'" % name if name else '')
+                             if slot >= 0 else 'its own sound')
+                    self._live_moved_note = 'Live stopped: a footswitch put the pedal on %s. It stays there.' % where
+                    self._tg_logline(self._live_moved_note)
+                elif ev[0] == 'restored':
+                    self._tg_logline(ev[1])
+                    self.say(ev[1], 'warn' if ev[1].startswith('Could not') else 'ok', 10)
                 elif ev[0] == 'tunerr':
                     self._tuner_on = False
                     self._fork_paint()
@@ -6807,14 +8107,19 @@ class App(tk.Tk):
                     elif self._live_restart:
                         self._live_restart = False
                         self._live_start()
+                        if self._live_state != 'starting':          # nothing to send (or no pedal): do not leave it on the old sound
+                            self._live_restore_async()
                     else:
-                        self._live_say('')
+                        note, self._live_moved_note = getattr(self, '_live_moved_note', None), None
+                        self._live_say(note or '', short='footswitch' if note else None)
+                        if note:
+                            self.say(note, 'warn', 15)
             if self._live_state == 'live':
                 if self._live_sig_now() != self._live_sig:
                     self._live_say('New capture, cab or chain: sending the sound again…')
                     self._live_stop(restart=True)
                 else:
-                    snap = self._scene_snapshot()
+                    snap = (self._scene_snapshot(), self._scene_active)     # the scene letter too: it lights a footswitch
                     if snap != self._live_last:
                         if snap == self._live_seen:                       # unchanged for one tick: send it
                             self._live_last = snap
@@ -6840,9 +8145,9 @@ class App(tk.Tk):
     def _reamp_use_take(self):
         t = self._rec_selected_take()
         if not t:
-            messagebox.showinfo('No takes yet', 'Record something first.'); return
+            self.say('No takes yet: record something first.', 'warn'); return
         if not t.get('dry'):
-            messagebox.showinfo('No dry file', 'That take was recorded without the dry track.'); return
+            self.say('That take was recorded without the dry track.', 'warn'); return
         self.reamp_src_var.set(t['dry'])
 
     def _reamp_set_status(self, text, color=DIM):
@@ -6881,7 +8186,7 @@ class App(tk.Tk):
             return
         src = self.reamp_src_var.get().strip().strip('"')
         if not src or not pathlib.Path(src).is_file():
-            messagebox.showinfo('Choose a file', 'Pick a WAV file to re-amp first.')
+            self.say('Pick a WAV file to re-amp first.', 'warn')
             return
         data = self._gather_profile_dict('')
         sound = self._rec_profile_name()
@@ -7012,15 +8317,16 @@ class App(tk.Tk):
         # big rec button
         bf = tk.Frame(root, bg=BG); bf.pack(pady=10)
         self.loop_rec_btn = tk.Button(bf, text='⬤  REC / ARM',
-                                       font=(FF,22,'bold'), bg=RED, fg='white',
-                                       activebackground='#cc3333',
-                                       relief='flat', bd=0, padx=40, pady=22,
+                                       font=(FF,20,'bold'), bg='#d23f3f', fg='white',
+                                       activebackground='#e24d4d', activeforeground='white',
+                                       relief='flat', bd=0, padx=36, pady=18, cursor='hand2',
                                        command=self._loop_rec)
         self.loop_rec_btn.pack(side='left', padx=12)
         self.loop_stop_btn = tk.Button(bf, text='■  STOP REC',
-                                        font=(FF,14,'bold'), bg='#2c333b', fg=FG,
-                                        activebackground='#3a4048',
-                                        relief='flat', bd=0, padx=20, pady=14,
+                                        font=(FF,13,'bold'), bg='#2c333b', fg=FG,
+                                        activebackground='#3a4650', activeforeground='white',
+                                        relief='flat', bd=0, padx=20, pady=14, cursor='hand2',
+                                        highlightthickness=1, highlightbackground='#3a4650',
                                         command=self.looper.stop_record)
         self.loop_stop_btn.pack(side='left', padx=6)
 
@@ -7074,8 +8380,7 @@ class App(tk.Tk):
 
     def _loop_rec(self):
         if not self.amp.running:
-            messagebox.showinfo('Amp not running',
-                'Start the amp (top left) first.')
+            self.say('Start the amp (top left) first.', 'warn')
             return
         self.looper.arm()
 
@@ -7091,7 +8396,7 @@ class App(tk.Tk):
 
     def _loop_export_mix(self):
         if self.looper.n_complete == 0:
-            messagebox.showinfo('Nothing to export', 'Record at least one layer first.')
+            self.say('Nothing to export yet: record at least one layer first.', 'warn')
             return
         path = filedialog.asksaveasfilename(
             title='Export Loop Mix', defaultextension='.wav', initialfile='loop_mix.wav',
@@ -7102,7 +8407,7 @@ class App(tk.Tk):
         except Exception as e:
             messagebox.showerror('Export failed', str(e))
             return
-        messagebox.showinfo('Exported', f'Loop mix saved to:\n{path}')
+        self.say(f'Loop mix saved to {path}', 'ok', 12)
 
     def _loop_export_layer(self, idx):
         layer = self.looper.get_layer(idx)
@@ -7118,7 +8423,7 @@ class App(tk.Tk):
         except Exception as e:
             messagebox.showerror('Export failed', str(e))
             return
-        messagebox.showinfo('Exported', f'Layer {idx+1} saved to:\n{path}')
+        self.say(f'Layer {idx+1} saved to {path}', 'ok', 12)
 
     def _loop_refresh_list(self):
         for w in self.layer_list.winfo_children(): w.destroy()
@@ -7146,6 +8451,17 @@ class App(tk.Tk):
                        command=lambda idx=i: self._loop_export_layer(idx)
                        ).pack(side='left', padx=4)
 
+    @staticmethod
+    def _cfg(widget, **kw):
+        """configure() only the options that actually changed: re-applying identical values still makes Tk repaint the widget,
+        which shows as flicker on X11 when it happens every few milliseconds."""
+        try:
+            ch = {k: v for k, v in kw.items() if str(widget.cget(k)) != str(v)}
+            if ch:
+                widget.configure(**ch)
+        except tk.TclError:
+            pass
+
     def _poll_looper(self):
         try:
             while True:
@@ -7154,60 +8470,71 @@ class App(tk.Tk):
                     self._loop_refresh_list()
         except queue.Empty: pass
 
-        self.loop_status_lbl.configure(text=self.looper.status_text,
-                                        fg=self.looper.status_color)
+        self._cfg(self.loop_status_lbl, text=self.looper.status_text, fg=self.looper.status_color)
         tr = self.looper.time_remaining
         if tr > 0:
-            self.loop_time_lbl.configure(text=f'{tr:.1f}s remaining')
+            self._cfg(self.loop_time_lbl, text=f'{tr:.1f}s remaining')
         elif self.looper.state == _LS_PLAYING:
             pos = self.looper._play_pos / SAMPLE_RATE
-            self.loop_time_lbl.configure(
-                text=f'{pos:.1f}s / {self.looper.loop_seconds:.1f}s')
+            self._cfg(self.loop_time_lbl, text=f'{pos:.1f}s / {self.looper.loop_seconds:.1f}s')
         else:
-            self.loop_time_lbl.configure(text='')
+            self._cfg(self.loop_time_lbl, text='')
 
         # progress bar
         frac = self.looper.progress
-        c = self.loop_prog; c.delete('all')
+        c = self.loop_prog
         w = c.winfo_width() or 700; h = c.winfo_height() or 22
         st = self.looper.state
-        col = RED if st in (_LS_RECORDING, _LS_OVERDUB) else \
-              ACCENT if st == _LS_PLAYING else '#ffd166'
+        col = RED if st in (_LS_RECORDING, _LS_OVERDUB) else ACCENT if st == _LS_PLAYING else '#ffd166'
         fw = max(0, int(w * frac))
-        if fw: c.create_rectangle(0,0,fw,h, fill=col, outline='')
-        c.create_text(w//2, h//2, text=f'{int(frac*100)}%', fill=FG, font=(FF,9))
+        # the two canvas items are created once and then only updated: deleting and redrawing them every 80 ms flickers on X11
+        if getattr(self, '_loop_prog_items', None) is None or self._loop_prog_size != (w, h, id(c)):
+            c.delete('all')
+            self._loop_prog_items = (c.create_rectangle(0, 0, 0, h, fill=col, outline='', state='hidden'),
+                                     c.create_text(w // 2, h // 2, text='0%', fill=FG, font=(FF, 9)))
+            self._loop_prog_size = (w, h, id(c))
+        rect, txt = self._loop_prog_items
+        if fw:
+            c.coords(rect, 0, 0, fw, h)
+            c.itemconfigure(rect, fill=col, state='normal')
+        else:
+            c.itemconfigure(rect, state='hidden')
+        c.itemconfigure(txt, text=f'{int(frac*100)}%')
 
         # layer dots
-        dc = self.loop_dot_c; dc.delete('all')
-        dc.update_idletasks()
+        dc = self.loop_dot_c
         dw = dc.winfo_width() or 700
         mx = self.looper.max_layers; done = self.looper.n_complete
-        r2, m2 = 10, 16
-        gap = (dw-2*m2)/max(1,mx-1) if mx>1 else 0
-        for i in range(mx):
-            x = m2 + gap*i if mx>1 else dw//2
-            if i < done: col2, oc = ACCENT, ACCENT
-            elif st in (_LS_RECORDING,_LS_OVERDUB,_LS_COUNTDOWN) and i==done:
-                col2, oc = RED, RED
-            else: col2, oc = '#1e252d', '#3a4048'
-            dc.create_oval(x-r2,4,x+r2,4+2*r2, fill=col2, outline=oc, width=2)
-            dc.create_text(x,4+r2, text=str(i+1),
-                           fill=ACCENT_DARK if i<done else DIM, font=(FF,8,'bold'))
+        active = st in (_LS_RECORDING, _LS_OVERDUB, _LS_COUNTDOWN)
+        sig = (dw, mx, done, active, ACCENT, id(dc))
+        if sig != getattr(self, '_loop_dot_sig', None):          # only redraw the dots when something about them changed
+            self._loop_dot_sig = sig
+            dc.delete('all')
+            r2, m2 = 10, 16
+            gap = (dw-2*m2)/max(1,mx-1) if mx>1 else 0
+            for i in range(mx):
+                x = m2 + gap*i if mx>1 else dw//2
+                if i < done: col2, oc = ACCENT, ACCENT
+                elif active and i==done: col2, oc = RED, RED
+                else: col2, oc = '#1e252d', '#3a4048'
+                dc.create_oval(x-r2,4,x+r2,4+2*r2, fill=col2, outline=oc, width=2)
+                dc.create_text(x,4+r2, text=str(i+1), fill=ACCENT_DARK if i<done else DIM, font=(FF,8,'bold'))
 
         # REC button color
         if st in (_LS_RECORDING, _LS_OVERDUB):
-            self.loop_rec_btn.configure(bg='#991111', text='⬤  RECORDING…')
+            self._cfg(self.loop_rec_btn, bg='#991111', text='⬤  RECORDING…')
         elif st == _LS_COUNTDOWN:
-            self.loop_rec_btn.configure(bg='#aa7700', text='⬤  READY…')
+            self._cfg(self.loop_rec_btn, bg='#aa7700', text='⬤  READY…')
         elif st == _LS_PLAYING and done < self.looper.max_layers \
                 and self.loop_mode_var.get() == 'Manual':
-            self.loop_rec_btn.configure(bg=RED, text=f'⬤  REC layer {done+1}')
+            self._cfg(self.loop_rec_btn, bg='#d23f3f', text=f'⬤  REC layer {done+1}')
         else:
-            self.loop_rec_btn.configure(bg=RED, text='⬤  REC / ARM')
+            self._cfg(self.loop_rec_btn, bg='#d23f3f', text='⬤  REC / ARM')
 
         if self.amp.running:
-            self.loop_amp_notice.pack_forget()
-        else:
+            if self.loop_amp_notice.winfo_manager():
+                self.loop_amp_notice.pack_forget()
+        elif not self.loop_amp_notice.winfo_manager():
             try: self.loop_amp_notice.pack(pady=4)
             except: pass
 
@@ -7285,12 +8612,15 @@ class App(tk.Tk):
     # ── TAB: Settings ────────────────────────────────────────
 
     def _tab_settings(self, root):
-        items = [('controls', 'Keybinds and MIDI'), ('look', 'Window and appearance')]
+        items = [('look', 'Window and appearance'), ('keys', 'Keybinds'), ('midi', 'MIDI')]
         if self._tankg is not None:
             items.append(('tankg', 'Tank-G'))
-        pages = self._stacked_pages(root, items, '_settings_sel')
+        # The long Keybinds and MIDI mapping lists are built the first time their page is opened, not at start-up.
+        self._lazy_rows = {}
+        pages = self._stacked_pages(root, items, '_settings_sel', lazy=self._lazy_rows)
         self._settings_pages = pages
-        inner = self._scrollable(pages['controls'])
+        inner = inner_keys = self._scrollable(pages['keys'])
+        inner_midi = self._scrollable(pages['midi'])
         inner_look = self._scrollable(pages['look'])
         if 'tankg' in pages:
             self._tab_tankg(pages['tankg'])
@@ -7302,7 +8632,7 @@ class App(tk.Tk):
         # Up/Down nudge pair, since a keypress is a discrete event, not a
         # knob sweep), so every function mappable to a MIDI controller is
         # also mappable to a keyboard key, in the same chain order.
-        kb_sec = self._sec(inner, 'Keybinds')
+        kb_sec = self._sec(inner_keys, 'Keybinds')
         tk.Label(kb_sec,
                  text='Click Learn, then press a key. Knobs get an Up/Down '
                       'key pair instead of one key (a keypress nudges, it '
@@ -7327,25 +8657,25 @@ class App(tk.Tk):
         self.keybind_learn_status.pack(anchor='w', padx=10, pady=(0,6))
 
         self.keybind_rows = {}
-        cur_cat = None
-        for t in KEYBIND_MAPPABLE_TARGETS:
-            if t['category'] != cur_cat:
-                cur_cat = t['category']
-                tk.Label(kb_sec, text=cur_cat, bg=PANEL, fg=ACCENT,
-                         font=(FF,10,'bold')).pack(anchor='w', padx=10, pady=(8,2))
-            row = tk.Frame(kb_sec, bg=PANEL); row.pack(fill='x', padx=10, pady=1)
-            tk.Label(row, text=t['label'], bg=PANEL, fg=FG, font=(FF,10),
-                     width=26, anchor='w').pack(side='left')
-            map_lbl = tk.Label(row, text=self._keybind_mapping_text(t['id']), bg=PANEL,
-                                fg=DIM, font=(FF,9), width=12, anchor='w')
-            map_lbl.pack(side='left', padx=6)
-            ttk.Button(row, text='Learn', width=7,
-                       command=lambda tid=t['id']: self._keybind_start_learn(tid)
-                       ).pack(side='left', padx=2)
-            ttk.Button(row, text='Clear', width=7,
-                       command=lambda tid=t['id']: self._keybind_clear(tid)
-                       ).pack(side='left', padx=2)
-            self.keybind_rows[t['id']] = map_lbl
+        def _build_kb_rows():
+            cur_cat = None
+            for t in KEYBIND_MAPPABLE_TARGETS:
+                if t['category'] != cur_cat:
+                    cur_cat = t['category']
+                    tk.Label(kb_sec, text=cur_cat, bg=PANEL, fg=ACCENT,
+                             font=(FF,10,'bold')).pack(anchor='w', padx=10, pady=(8,2))
+                row = tk.Frame(kb_sec, bg=PANEL); row.pack(fill='x', padx=10, pady=1)
+                tk.Label(row, text=t['label'], bg=PANEL, fg=FG, font=(FF,10),
+                         width=26, anchor='w').pack(side='left')
+                map_lbl = tk.Label(row, text=self._keybind_mapping_text(t['id']), bg=PANEL,
+                                    fg=DIM, font=(FF,9), width=12, anchor='w')
+                map_lbl.pack(side='left', padx=6)
+                self._mini_btn(row, 'Learn', lambda tid=t['id']: self._keybind_start_learn(tid), width_px=58).pack(side='left', padx=2)
+                self._mini_btn(row, 'Clear', lambda tid=t['id']: self._keybind_clear(tid), width_px=58).pack(side='left', padx=2)
+                self.keybind_rows[t['id']] = map_lbl
+        self._lazy_rows['keys'] = _build_kb_rows
+        if getattr(self, '_settings_sel', None) == 'keys':           # this page is already showing (a rebuild): build it now
+            self._lazy_rows.pop('keys')()
 
         # ── Window ───────────────────────────────────────────
         win_sec = self._sec(inner_look, 'Window')
@@ -7390,7 +8720,7 @@ class App(tk.Tk):
         # USB-MIDI controller (built against an Akai LPD8: 8 pads send
         # Note On/Off, 8 knobs send Control Change), not hardcoded to one
         # device's default CC/note numbers.
-        midi_sec = self._sec(inner, 'MIDI Controller')
+        midi_sec = self._sec(inner_midi, 'MIDI Controller')
         if not HAS_MIDI:
             tk.Label(midi_sec,
                      text='python-rtmidi not installed — MIDI control unavailable '
@@ -7432,25 +8762,25 @@ class App(tk.Tk):
         self.midi_learn_status.pack(anchor='w', padx=10, pady=(0,6))
 
         self.midi_rows = {}
-        cur_cat = None
-        for t in MIDI_MAPPABLE_TARGETS:
-            if t['category'] != cur_cat:
-                cur_cat = t['category']
-                tk.Label(midi_sec, text=cur_cat, bg=PANEL, fg=ACCENT,
-                         font=(FF,10,'bold')).pack(anchor='w', padx=10, pady=(8,2))
-            row = tk.Frame(midi_sec, bg=PANEL); row.pack(fill='x', padx=10, pady=1)
-            tk.Label(row, text=t['label'], bg=PANEL, fg=FG, font=(FF,10),
-                     width=24, anchor='w').pack(side='left')
-            map_lbl = tk.Label(row, text=self._midi_mapping_text(t['id']), bg=PANEL,
-                                fg=DIM, font=(FF,9), width=12, anchor='w')
-            map_lbl.pack(side='left', padx=6)
-            ttk.Button(row, text='Learn', width=7,
-                       command=lambda tid=t['id']: self._midi_start_learn(tid)
-                       ).pack(side='left', padx=2)
-            ttk.Button(row, text='Clear', width=7,
-                       command=lambda tid=t['id']: self._midi_clear(tid)
-                       ).pack(side='left', padx=2)
-            self.midi_rows[t['id']] = map_lbl
+        def _build_midi_rows():
+            cur_cat = None
+            for t in MIDI_MAPPABLE_TARGETS:
+                if t['category'] != cur_cat:
+                    cur_cat = t['category']
+                    tk.Label(midi_sec, text=cur_cat, bg=PANEL, fg=ACCENT,
+                             font=(FF,10,'bold')).pack(anchor='w', padx=10, pady=(8,2))
+                row = tk.Frame(midi_sec, bg=PANEL); row.pack(fill='x', padx=10, pady=1)
+                tk.Label(row, text=t['label'], bg=PANEL, fg=FG, font=(FF,10),
+                         width=24, anchor='w').pack(side='left')
+                map_lbl = tk.Label(row, text=self._midi_mapping_text(t['id']), bg=PANEL,
+                                    fg=DIM, font=(FF,9), width=12, anchor='w')
+                map_lbl.pack(side='left', padx=6)
+                self._mini_btn(row, 'Learn', lambda tid=t['id']: self._midi_start_learn(tid), width_px=58).pack(side='left', padx=2)
+                self._mini_btn(row, 'Clear', lambda tid=t['id']: self._midi_clear(tid), width_px=58).pack(side='left', padx=2)
+                self.midi_rows[t['id']] = map_lbl
+        self._lazy_rows['midi'] = _build_midi_rows
+        if getattr(self, '_settings_sel', None) == 'midi':           # this page is already showing (a rebuild): build it now
+            self._lazy_rows.pop('midi')()
 
     # ── MIDI controller ──────────────────────────────────────
 
@@ -8050,20 +9380,27 @@ class App(tk.Tk):
             self.foot_status.configure(text='Listening…')
 
     def _draw_gauge(self, cents):
-        c = self.gauge_c; c.delete('all')
-        w = c.winfo_width() or 120; h = c.winfo_height() or 72
+        c = self.gauge_c
+        w = int(c.cget('width')); h = int(c.cget('height'))        # the canvas's own size (winfo_* is 1 until it is on screen)
         cx, cy = w//2, h-4
         r = min(cx-6, cy+20)
-        c.create_arc(cx-r,cy-r,cx+r,cy+r, start=20,extent=140,
-                     style='arc', outline='#2c333b', width=8)
-        c.create_arc(cx-r,cy-r,cx+r,cy+r, start=85,extent=10,
-                     style='arc', outline=ACCENT, width=8)
+        key = (w, h, ACCENT, id(c))
+        if getattr(self, '_gauge_key', None) != key:               # the dial is drawn once; only the needle moves (no flicker)
+            c.delete('all')
+            c.create_arc(cx-r,cy-r,cx+r,cy+r, start=20,extent=140, style='arc', outline='#34404a', width=8)
+            c.create_arc(cx-r,cy-r,cx+r,cy+r, start=85,extent=10, style='arc', outline=ACCENT, width=8)
+            self._gauge_needle = c.create_line(cx, cy, cx, cy-(r-6), fill=ACCENT, width=3, capstyle='round')
+            self._gauge_hub = c.create_oval(cx-4,cy-4,cx+4,cy+4, fill=ACCENT, outline='')
+            self._gauge_key, self._gauge_last = key, None
         cc = max(-50, min(50, cents or 0))
+        if self._gauge_last == cc:
+            return
+        self._gauge_last = cc
         ang = math.radians(90 - (cc/50)*70)
         col = ACCENT if abs(cc)<5 else ('#ffd166' if abs(cc)<20 else RED)
-        c.create_line(cx, cy, cx+(r-6)*math.cos(ang), cy-(r-6)*math.sin(ang),
-                      fill=col, width=3, capstyle='round')
-        c.create_oval(cx-4,cy-4,cx+4,cy+4, fill=col, outline='')
+        c.coords(self._gauge_needle, cx, cy, cx+(r-6)*math.cos(ang), cy-(r-6)*math.sin(ang))
+        c.itemconfigure(self._gauge_needle, fill=col)
+        c.itemconfigure(self._gauge_hub, fill=col)
 
     def _apply_instrument(self, is_bass):
         """Point the tuning dropdown at the right preset list, and retune
@@ -8084,7 +9421,7 @@ class App(tk.Tk):
         chosen to give lower guitar strings. Returns the tuning dict now
         in effect."""
         tunings = BASS_TUNINGS if is_bass else GUITAR_TUNINGS
-        self.tuning_cb.configure(values=list(tunings.keys()))
+        self._tuning_values = list(tunings.keys())
         self.tuner.fmin = 24.0 if is_bass else 40.0
         self.tuner.fmax = 600.0 if is_bass else 1500.0
         new_buf_len = 16384 if is_bass else 12288
@@ -8269,6 +9606,10 @@ class App(tk.Tk):
             if 'metro_mute' in s:
                 self.metro_mute_var.set(bool(s['metro_mute']))
                 self.metro.mute = self.metro_mute_var.get()
+            if 'tuner_open' in s:
+                self._tuner_panel_set(bool(s['tuner_open']))
+            rp = s.get('recent_profiles')
+            self._recent_profiles = [r for r in rp if isinstance(r, str)][:10] if isinstance(rp, list) else []
             self._tg_saved_port = s.get('tankg_port')
             if self._tg_saved_port and hasattr(self, 'tg_port_box'):
                 self._tg_select_port(self._tg_saved_port)
@@ -8332,7 +9673,20 @@ class App(tk.Tk):
         Uses silent=True so missing files produce a single summary warning rather
         than one dialog per file."""
         s = getattr(self, '_pending_session', {})
-        if not s: return
+        if not s:
+            self._mark_profile_clean(); return
+        # The profile that was open last time comes back as a whole, as long as its file is still there and readable.
+        pp = s.get('profile_path')
+        if isinstance(pp, str) and pathlib.Path(pp).is_file():
+            try:
+                with open(pp) as f:
+                    pdata = json.load(f)
+                if isinstance(pdata, dict) and 'solotone_profile' in pdata:
+                    self._last_profile_dir = str(pathlib.Path(pp).parent)
+                    self._apply_profile(pdata, pp)
+                    return
+            except Exception:
+                pass          # unreadable: fall back to the loose amp/IR files below
         missing = []
 
         # NAM
@@ -8367,6 +9721,7 @@ class App(tk.Tk):
                 f'{missing_str}\n\n'
                 f'They may have been moved or deleted. Load them manually from the Amp page on the Rig tab.'
             )
+        self._mark_profile_clean()
 
     def _save_session(self):
         try:
@@ -8396,6 +9751,9 @@ class App(tk.Tk):
                 'dly_note':    self.dly_note_var.get(),
                 'muff_tone':   self.muff_tone_var.get(),
                 'nam_path':    self._current_nam_path,
+                'profile_path': self._current_profile_path,
+                'tuner_open': getattr(self, '_tuner_open', True),
+                'recent_profiles': list(getattr(self, '_recent_profiles', [])),
                 'ir_paths':    self._current_ir_paths,
                 'ir_active':   self.amp.ir_active,
                 'last_nam_dir': self._last_nam_dir,
@@ -8565,7 +9923,7 @@ class App(tk.Tk):
 
         # the Input, Amp and Output pages hold the audio settings: built once here, while the pedal pages and the board
         # below are rebuilt whenever a profile is loaded
-        for code in ('input', 'amp', 'output'):
+        for code in ('input', 'amp', 'eq', 'output'):
             self._pedal_page(code, static=True)
         self._build_io_pages(self._static_pages['input'], self._static_pages['output'])
         self._build_amp_page(self._static_pages['amp'])
@@ -9007,6 +10365,10 @@ class App(tk.Tk):
             self.after_idle(self._insp_place_sash)
         elif not self._insp_max and len(paned.panes()) == 2 and (first or str(board) not in panes):
             self.after_idle(self._insp_place_sash)
+        try:                                    # maximized, the panel is the only pane and must take all the height
+            paned.paneconfigure(insp, stretch='always' if self._insp_max else 'never')
+        except tk.TclError:
+            pass
         self._insp_max_btn.configure(text=('Restore' if self._insp_max else 'Maximize'))
         # the title: which pedal this is (the board's tiles are the tabs)
         if self._insp_sel in PEDAL_ICON_SPECS:
@@ -9165,7 +10527,22 @@ class App(tk.Tk):
                        selectcolor='#2a3540', activebackground=BG, font=(FF, 9, 'bold'),
                        command=lambda: setattr(self.amp.pedals, 'mute', self.mute_var.get())).pack(side='left')
         self._mini_btn(top, 'Reset order', self._reset_pedal_order).pack(side='right')
-        self._mini_btn(top, 'AI tone…', self._ai_open, width_px=84).pack(side='right', padx=(0, 6))
+        _ai_b = self._mini_btn(top, 'AI tone…', self._ai_open, width_px=84)
+        _ai_b.pack(side='right', padx=(0, 6))
+        self._tip(_ai_b, 'Describe a sound; get pedals and scenes')
+        _amp_b = self._mini_btn(top, 'Amp & IRs', lambda: self._open_pedal('amp'), width_px=92)
+        _amp_b.pack(side='right', padx=(0, 6))
+        self._tip(_amp_b, 'Open the amp capture and cabinet IRs')
+        _eq_b = self._mini_btn(top, 'EQ', lambda: self._open_pedal('eq'), width_px=44)
+        _eq_b.pack(side='right', padx=(0, 6))
+        self._tip(_eq_b, 'Open the 5-band EQ (after the amp and cab)')
+        if getattr(self, '_ms50g', None) is not None:
+            _ms_p = self._mini_btn(top, 'MS-50G profiles…', self._ms50g_manage_dialog, width_px=128)
+            _ms_p.pack(side='right', padx=(0, 6))
+            self._tip(_ms_p, 'See the 50 profiles on the Zoom MS-50G and the amps and cabs SoloTone put there')
+            _ms_b = self._mini_btn(top, 'Send to MS-50G…', self._ms50g_send_dialog, width_px=124)
+            _ms_b.pack(side='right', padx=(0, 6))
+            self._tip(_ms_b, 'Put the loaded amp capture (and cab IRs, if any) on an MS-50G profile; asks before overwriting')
         if not HAS_PIL:
             return
         strip = tk.Frame(parent, bg=PANEL)
@@ -9183,6 +10560,7 @@ class App(tk.Tk):
         self._fixed_photos = {}
         self._fixed_tile(strip, 'input')
         self._fixed_tile(strip, 'output')
+        self._fixed_tile(strip, 'eq')
         for code in self.amp.pedals.order:
             if code == AMP_MARKER:
                 self._fixed_tile(strip, AMP_MARKER)
@@ -9239,7 +10617,14 @@ class App(tk.Tk):
             c.create_oval(w // 2 - 14, 10, w // 2 + 14, 38, outline=col, width=2)
             c.create_oval(w // 2 - 5, 19, w // 2 + 5, 29, fill=col, outline='')
             c.create_text(w // 2, h - 22, text='AMP', fill=col, font=(FF, 10, 'bold'))
-            c.create_text(w // 2, h - 9, text='CAB · EQ', fill=DIM, font=(FF, 7))
+            c.create_text(w // 2, h - 9, text='NAM · CAB', fill=DIM, font=(FF, 7))
+        elif code == 'eq':                                   # five little faders
+            for i, hh in enumerate((16, 24, 10, 22, 14)):
+                x = w // 2 - 20 + i * 10
+                c.create_line(x, 8, x, 40, fill='#2c3640', width=2)
+                c.create_rectangle(x - 3, 40 - hh - 3, x + 3, 40 - hh + 3, fill=col, outline='')
+            c.create_text(w // 2, h - 22, text='EQ', fill=col, font=(FF, 10, 'bold'))
+            c.create_text(w // 2, h - 9, text='5 band', fill=DIM, font=(FF, 7))
         else:
             c.create_oval(w // 2 - 14, 10, w // 2 + 14, 38, outline=col, width=2)
             c.create_text(w // 2, 24, text=('IN' if code == 'input' else 'OUT'), fill=col, font=(FF, 10, 'bold'))
@@ -9260,6 +10645,16 @@ class App(tk.Tk):
         else:
             self._open_pedal(code)
 
+    @staticmethod
+    def _with_eq(names):
+        """The EQ tile sits right after the Amp in the chain (that is where it processes: after the amp and the cab)."""
+        out = []
+        for n in names:
+            out.append(n)
+            if n == AMP_MARKER:
+                out.append('eq')
+        return out
+
     def _layout_board(self):
         """Place the tiles: the chain (switched-on pedals and the AMP, in signal order) on a wrapping grid, then the
         tray of switched-off pedals. Cheap to call repeatedly: it only re-grids when the number of columns, the order
@@ -9273,7 +10668,7 @@ class App(tk.Tk):
         except tk.TclError:
             return
         order = [n for n in self.amp.pedals.order if n in cells]
-        chain = ['input'] + [n for n in order if self._pedal_is_on(n)] + ['output']
+        chain = ['input'] + self._with_eq([n for n in order if self._pedal_is_on(n)]) + ['output']
         tray = [n for n in order if not self._pedal_is_on(n)]
         key = (cols, tuple(chain), tuple(tray))
         if key == getattr(self, '_board_layout_key', None):
@@ -9332,7 +10727,7 @@ class App(tk.Tk):
         if frame is None or not cells:
             return
         try:
-            chain = ['input'] + [n for n in self.amp.pedals.order if n in cells and self._pedal_is_on(n)] + ['output']
+            chain = ['input'] + self._with_eq([n for n in self.amp.pedals.order if n in cells and self._pedal_is_on(n)]) + ['output']
             if 'input' not in cells or 'output' not in cells:
                 return
             fx, fy = frame.winfo_rootx(), frame.winfo_rooty()
@@ -9526,6 +10921,7 @@ class App(tk.Tk):
             nam = pathlib.Path(self._current_nam_path).stem if getattr(self, '_current_nam_path', None) else 'no model'
             texts = {'input': f'{self.in_gain_sl.get():+.0f} dB',
                      AMP_MARKER: (nam if len(nam) <= 15 else nam[:14] + '…'),
+                     'eq': 'on' if self.amp.eq_on else 'off',
                      'output': f'master {self.master_sl.get():+.0f}'}
             for code, lbl in fixed.items():
                 if code in texts and lbl.cget('text') != texts[code]:
@@ -9638,6 +11034,8 @@ class App(tk.Tk):
         self.after(200, self._poll_dly_bpm)
 
     def _close(self):
+        if not self._confirm_unsaved():
+            return
         if (getattr(self, 'confirm_quit_var', None) and self.confirm_quit_var.get()
                 and self.amp.running):
             if not messagebox.askyesno('Quit SoloTone',
@@ -9647,6 +11045,9 @@ class App(tk.Tk):
         try:
             if self._live_state in ('live', 'starting'):
                 self._live_q.put(('stop',))
+                th = getattr(self, '_live_thread', None)
+                if th is not None:
+                    th.join(15.0)                      # let it put the pedal back on its own preset before the program exits
         except Exception:
             pass
         try:

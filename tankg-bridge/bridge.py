@@ -16,7 +16,7 @@ Mapping knowledge comes from SoloTone's own signal flow:
     hum -> pre-amp pedals -> in_gain -> gate -> NAM -> cab IR -> EQ -> post-amp pedals
 UltraRig banks: P = before the capture, Q = after it.
 """
-import argparse, copy, json, math, pathlib, re, sys
+import argparse, copy, json, math, pathlib, re, statistics, sys
 
 HERE = pathlib.Path(__file__).parent
 CPU_BUDGET = 30500          # ticks; the pedal reports 30.5k-31.9k depending on the moment
@@ -588,11 +588,26 @@ def _calibration_for(profile, drive):
     if ent and abs(ent.get("drive", 0.0) - drive) < 0.5:
         return float(ent["volume_offset"]), ent.get("tone"), "measured on this pedal"
     stem = _nam_stem(profile)
+    # Not measured itself: aim for the TOTAL level that profiles with the same capture needed (the medians sit close together,
+    # e.g. -24 dB for one amp), not for their offset from the formula. The offsets depended on each profile's own output
+    # gain (some +30 dB), and applying a -50 dB offset to a profile with a small gain made it nearly silent on the pedal.
+    entries = [e for e in (c.get("profiles") or {}).values() if "needs_volume" in e]
+    same = [e["needs_volume"] for e in entries if e.get("stem") == stem]
     fam = (c.get("captures") or {}).get(stem)
-    if fam:
-        return float(fam["volume_offset"]), fam.get("tone"), "typical for this capture"
     g = c.get("global") or {}
-    return float(g.get("volume_offset", 0.0)), g.get("tone"), "typical for all captures"
+    if same:
+        need, how = statistics.median(same), "typical for this capture"
+    elif entries:
+        need, how = statistics.median(e["needs_volume"] for e in entries), "typical for all captures"
+    elif fam:
+        return float(fam["volume_offset"]), fam.get("tone"), "typical for this capture"
+    else:
+        return float(g.get("volume_offset", 0.0)), g.get("tone"), "typical for all captures"
+    return NeedLevel(need), (fam or g).get("tone"), how
+
+
+class NeedLevel(float):
+    """A calibration 'offset' that is really a target total level: fit_ampeq turns it into an offset once it knows the formula's level."""
 
 
 def _band_error_curve(tone, f):
@@ -636,6 +651,8 @@ def fit_ampeq(profile, use_calibration=True):
         notes.append("input gain %+.1f dB limited to the pedal's %+.0f dB Gain range" % (ig, drive))
     level = og + (profile.get("eq_level", 0.0) if eq_on else 0.0) - const + VOLUME_REF_DB - VOLUME_SHIFT_DB
     raw_level = level                                   # what the plain formula says, before the measured correction
+    if isinstance(vol_corr, NeedLevel):
+        vol_corr = float(vol_corr) - raw_level
     level += vol_corr
     if how:
         notes.append("level matched to SoloTone (%+.1f dB, %s)" % (vol_corr, how))

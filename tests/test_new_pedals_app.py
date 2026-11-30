@@ -170,7 +170,9 @@ def test_every_shipped_profile_still_loads_into_the_offline_chain():
         assert ch.gate_mode == ('smart' if data.get('gate_mode') == 'smart' else 'standard'), f.name   # no key = the standard gate
         order = ch.pedals.order
         assert 'phaser' in order and 'tremolo' in order and order.count(st.AMP_MARKER) == 1, f.name
-        assert ch.pedals.phaser_on is False and ch.pedals.tremolo_on is False
+        # an older profile (no such keys) gets them OFF; a newer one keeps what it says
+        want = data.get('pedals', {})
+        assert ch.pedals.phaser_on is bool(want.get('phaser_on', False)) and ch.pedals.tremolo_on is bool(want.get('tremolo_on', False)), f.name
         # a profile made before reverb types existed has none stored and gets the original Room reverb; a newer
         # one (e.g. The Wall set) gets whatever it saved
         assert ch.pedals.reverb_type == data.get('pedals', {}).get('reverb_type', 'room'), f.name
@@ -194,7 +196,7 @@ def test_the_pedals_tab_and_profiles_in_the_app():
             # signal order, row by row, and switched-off ones wait in the tray underneath
             order = p.order
             cells = app._pedal_icon_cells
-            assert set(cells) == set(order) | {'input', 'output'} and len(order) == 13, sorted(cells)
+            assert set(cells) == set(order) | {'input', 'eq', 'output'} and len(order) == 13, sorted(cells)
             assert set(app._pedal_sum_lbls) == {c for c in order if c != st.AMP_MARKER}
 
             def grid_pos(c):

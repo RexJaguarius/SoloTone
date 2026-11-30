@@ -137,6 +137,20 @@ def _plist(ped):
     return presets
 
 
+def _current_preset(ped):
+    """(slot, name) of the preset the pedal is on right now, from PLIST; (-1, None) when none is selected."""
+    lines = ped.cmd("PLIST", total=4.0, until=lambda l: l.startswith("PLIST end") or l.startswith("PLIST fin"))
+    cur, names = -1, {}
+    for l in lines:
+        m = re.match(r"^PRE (\d+) (\d+) .*?'(.*?)'", l)
+        if m:
+            names[int(m[1])] = m[3]
+        m = re.match(r"^PLIST end current=(-?\d+)", l)
+        if m:
+            cur = int(m[1])
+    return cur, names.get(cur)
+
+
 def read_state(port, transport=None):
     ped = _open(port, transport)
     pong = next((l for l in ped.cmd("PING", total=1.0) if l.startswith("PONG")), "")
@@ -145,7 +159,70 @@ def read_state(port, transport=None):
     import live
     chain, cpu = live.read_chain(ped)
     return dict(firmware=pong, presets=_plist(ped), caps=caps, cap_slots=cap_slots, irs=irs,
-                ir_slots=ir_slots, chain_blocks=len(chain), cpu=cpu)
+                ir_slots=ir_slots, chain_blocks=len(chain), cpu=cpu, layout=_layout(ped))
+
+
+# ───────────────────────── footswitch layout ─────────────────────────
+# What the UltraRig control page's "Quick setup" does for Factory and Scenes (tankg.html, fsQuickApply and fsDefault).
+# {(footswitch, gesture tap/hold/double): (type, a, b)}; the Scenes map: tap 1-4 = scene 1-4, hold = previous preset,
+# tuner, tap tempo, next preset. The factory layout ignores this table and leaves it stored.
+SCENE_MAP = {(f, g): ((1, f, 255) if g == 0 else ((4, 9, 7, 3)[f], 0, 255) if g == 1 else (0, 0, 255))
+             for f in range(4) for g in range(3)}
+
+
+def _layout(ped):
+    """'factory', 'scenes' or 'custom'; None when the firmware does not say."""
+    ped.allow = set(ped.allow) | {"FSMODE"}
+    m = re.search(r"FSMODE layout=(\w+)", " ".join(ped.cmd("FSMODE", total=3.0, until=lambda l: l.startswith("FSMODE"))))
+    return m[1] if m else None
+
+
+def _same_map(a, b):
+    """The page's fsSameTab: an unused gesture matches whatever its arguments, and only type 2 looks at the second one."""
+    return all(k in a and a[k][0] == t and (not t or (a[k][1] == x and (t != 2 or a[k][2] == y)))
+               for k, (t, x, y) in b.items())
+
+
+def set_footswitch_layout(port, name, replace_custom=False, transport=None):
+    """Set the footswitches to 'factory' or 'scenes' and save it on the pedal (GSAVE, which also keeps any other global
+    setting changed since the last save). Returns 'custom', changing nothing, if choosing Scenes would replace footswitch
+    actions of the player's own and replace_custom is not set; otherwise the new layout."""
+    if name not in ("factory", "scenes"):
+        raise TankGError("unknown footswitch layout: %s" % name)
+    ped = _open(port, transport)
+    try:
+        ped.allow = set(ped.allow) | {"FSA", "FSMODE", "GSAVE"}
+        if _layout(ped) is None:
+            raise TankGError("This firmware has no footswitch layouts. Update UltraRig.")
+        if name == "scenes":
+            lines = ped.cmd("FSA", total=4.0, until=lambda l: l.startswith("FSA end") or l.startswith("FSA fin"))
+            table = {}
+            for line in lines:
+                f = re.match(r"^FSA ([0-3]) ([0-2]) (\d+) (\d+) (\d+)", line)
+                if f:
+                    table[(int(f[1]), int(f[2]))] = (int(f[3]), int(f[4]), int(f[5]))
+            if len(table) != 12:
+                raise TankGError("The pedal did not report its footswitch actions; nothing was changed.")
+            if not _same_map(table, SCENE_MAP):
+                if not replace_custom:
+                    return "custom"
+                for (fs, g), act in sorted(SCENE_MAP.items()):
+                    r = ped.cmd("FSA %d %d %d %d %d" % ((fs, g) + act), total=3.0, until=lambda l: l.startswith("FSA"))
+                    if not any(l.startswith("FSA end ok") for l in r):
+                        raise TankGError("The pedal refused a footswitch action (not saved; a power cycle undoes it).")
+        r = ped.cmd("FSMODE layout=%s" % name, total=3.0, until=lambda l: l.startswith("FSMODE"))
+        if not any(l.startswith("FSMODE layout=%s" % name) for l in r):
+            raise TankGError("The pedal did not take the layout: " + " | ".join(r or ["no answer"]))
+        r = ped.cmd("GSAVE", total=6.0, until=lambda l: l.startswith(("GSAVE", "ERR")))
+        if not any(l.startswith("GSAVE") and "ok" in l for l in r):
+            raise TankGError("The layout is set but was not saved: " + " | ".join(r or ["no answer"]))
+        return name
+    finally:
+        if transport is None:
+            try:
+                ped.s.close()
+            except Exception:
+                pass
 
 
 # ───────────────────────── IR preparation (port of prepIr in tankg.html) ─────────────────────────
@@ -237,10 +314,12 @@ def _save_scenes(ped, plan, say):
     return saved
 
 
-def _build_chain(ped, plan, added, live):
+def _build_chain(ped, plan, added, live, step=None):
     """FXA every block, set its parameters (oversampling goes through FXOS), then read the chain
     back and check it. Returns the pedal's CPU line."""
-    for b in plan.blocks:
+    for i, b in enumerate(plan.blocks):
+        if step:
+            step(i, len(plan.blocks))                    # real progress: one tick per block built
         r = ped.cmd("FXA %s 99 %d" % (b.bank, b.bt.id), total=6.0)
         line = next((l for l in r if l.startswith("FXA id=")), None)
         if not line:
@@ -512,7 +591,7 @@ def send_sound(profile, port, preset_slot=None, save=True, overwrite_preset=Fals
                 say("the pedal needed more headroom; trying a lighter version")
             added_fx = []
             try:
-                chain_cpu = _build_chain(ped, plan, added_fx, live)
+                chain_cpu = _build_chain(ped, plan, added_fx, live, step=lambda i, n: prog(0.55 + 0.30 * i / max(1, n), "Building the chain"))
             except TankGError as e:
                 last_err = e
                 for i in reversed(added_fx):
@@ -602,11 +681,35 @@ class LiveSession:
         self.plan = self.types = self.ped = None
         self.state = None
         self.ampeq_ok = True
+        self.prev = None                  # (slot, name) of the preset the pedal was on before going live
+        self.mark = None                  # (slot, chain layout) while live, to notice a footswitch loading another preset
+        self.switches = {}                # dummy block id -> scene index, while the footswitches pick scenes
+        self._fs_saved = None             # (FSA tap lines to send back, layout) as the pedal had them
+        self._fs_on, self._chain = None, []
+        self._tap_led = False             # the tap-tempo blink was switched off for live and must be switched back on
 
     def start(self, profile):
         import bridge
+        try:                                                         # remember the pedal's own preset, to put it back afterwards
+            ped = _open(self.port, self.transport)
+            try:
+                self.prev = _current_preset(ped)
+            finally:
+                if self.transport is None:
+                    ped.s.close()
+        except Exception:
+            self.prev = None
+        t0 = time.time()
+        report = self.progress or (lambda f, s="": None)
+        last = [0.0]
+
+        def prog(f, s=""):                                           # 0..90% is the upload and the chain; the rest is the final sync
+            f = max(last[0], min(1.0, f))
+            last[0] = f
+            self.log("[%4.1fs] %3d%% %s" % (time.time() - t0, round(f * 100), s))    # the log shows where the time really goes
+            report(f * 0.9, s)
         r = send_sound(profile, self.port, save=False, all_scenes=True, audio_loader=self.audio_loader, log=self.log,
-                       progress=self.progress, transport=self.transport, audio_on=False)
+                       progress=prog, transport=self.transport, audio_on=False)
         self.plan = r["plan"]
         self.types = self.plan.types
         scenes = getattr(self.plan, "scene_states", None)
@@ -615,9 +718,143 @@ class LiveSession:
                          ampeq=bridge.ampeq_command(self.plan.ampeq) if self.plan.ampeq else None)
         self.ped = _open(self.port, self.transport)
         self.ped.cmd("PING", total=1.5)                              # the first command after opening the port can be lost
+        if scenes and len(scenes) > 1:
+            report(0.91, "Setting up the footswitches")
+            try:
+                self._switches_on([s["index"] for s in scenes])
+            except Exception as e:                                   # live mode works without them
+                self.log("footswitch scenes are not available: %s" % e)
+                self.switches_off()
+        report(0.93, "Matching the scene")
         self.sync(profile)                                           # the profile may be on a scene other than the first
+        report(0.97, "Turning the sound on")
         self.ped.cmd("AUDIO A2L", total=15.0, until=lambda l: l.startswith("AUDIO"))   # sound only now: everything is set
+        report(1.0, "Live")
+        self.log("[%4.1fs] live" % (time.time() - t0))
         return r
+
+    # ── footswitches pick scenes ──
+    # Each scene gets a Boost block at 0 dB, switched off, and a footswitch tap that stomps it. A tap changes nothing you can
+    # hear; SoloTone sees the block flip and switches to that scene. Nothing is saved on the pedal (no GSAVE), the footswitch
+    # setup is put back when live ends, and a power cycle restores it in any case. Tested on the pedal 2026-11-29 (M5.95g).
+    BOOST_ID = 2
+
+    def _switches_on(self, indices):
+        import live
+        ped = self.ped
+        ped.allow = set(ped.allow) | {"FSA", "FSMODE", "FXA", "FXP", "FXE", "FXR", "LEDCFG"}
+        mode = ped.cmd("FSMODE", total=3.0, until=lambda l: l.startswith("FSMODE"))
+        m = re.search(r"layout=(\w+)", " ".join(mode))
+        table = ped.cmd("FSA", total=4.0, until=lambda l: l.startswith("FSA end") or l.startswith("FSA fin"))
+        taps = {}
+        for line in table:
+            f = re.match(r"^FSA ([0-3]) 0 (\d+) (\d+) (\d+)", line)
+            if f:
+                taps[int(f[1])] = "FSA %s 0 %s %s %s" % (f[1], f[2], f[3], f[4])
+        if not m or len(taps) != 4:
+            raise TankGError("the pedal did not report its footswitch setup")
+        self._fs_saved = ([taps[k] for k in range(4)], m[1])
+        ids = {}
+        for k in sorted(i for i in indices if 0 <= i < 4):
+            r = ped.cmd("FXA Q 99 %d" % self.BOOST_ID, total=6.0, until=lambda l: l.startswith("FXA"))
+            got = re.search(r"FXA id=(\d+)", " ".join(r))
+            if not got:
+                raise TankGError("no room for another block (%s)" % " | ".join(r))
+            bid = int(got[1])
+            ids[bid] = k
+            self.switches = dict(ids)                                # recorded at once, so a failure can still remove it
+            for cmd, word in (("FXP %d 0 0" % bid, "FXP"), ("FXE %d 0" % bid, "FXE")):
+                if not any(l.startswith(word + " ok") for l in ped.cmd(cmd, total=3.0, until=lambda l: l.startswith(word))):
+                    raise TankGError("the pedal refused " + cmd)
+        chain, _cpu = live.read_chain(ped)
+        order = [b["id"] for b in chain]                             # a stomp names a block by its place in the chain
+        for bid, k in ids.items():
+            if not any(l.startswith("FSA end ok") for l in
+                       ped.cmd("FSA %d 0 8 %d 255" % (k, order.index(bid)), total=3.0, until=lambda l: l.startswith("FSA"))):
+                raise TankGError("the pedal refused the footswitch assignment")
+        ped.cmd("FSMODE layout=custom", total=3.0, until=lambda l: l.startswith("FSMODE"))
+        # With our footswitch table loaded the pedal blinks FS3 at its tap tempo, which looks like a scene light.
+        if " tap=1" in " ".join(ped.cmd("LEDCFG", total=3.0, until=lambda l: l.startswith("LEDCFG"))):
+            self._tap_led = True
+            ped.cmd("LEDCFG tap=0", total=3.0, until=lambda l: l.startswith("LEDCFG"))
+        self._fs_on = {bid: 0 for bid in ids}
+        self.log("footswitches %s pick scenes" % ", ".join("FS%d" % (k + 1) for k in sorted(ids.values())))
+
+    def switches_off(self, keep_chain=False):
+        """Put the footswitch setup back and take the dummy blocks out (keep_chain: another preset is loaded, so the blocks
+        are gone already). Safe to call twice."""
+        if not self._fs_saved and not self.switches and not self._tap_led:
+            return
+        ped, opened = self.ped, False
+        try:
+            if ped is None:
+                ped, opened = _open(self.port, self.transport), True
+            ped.allow = set(ped.allow) | {"FSA", "FSMODE", "FXR", "LEDCFG"}
+            if self._tap_led:
+                ped.cmd("LEDCFG tap=1", total=3.0, until=lambda l: l.startswith("LEDCFG"))
+            if self._fs_saved:
+                taps, layout = self._fs_saved
+                for cmd in taps:
+                    ped.cmd(cmd, total=3.0, until=lambda l: l.startswith("FSA"))
+                ped.cmd("FSMODE layout=%s" % layout, total=3.0, until=lambda l: l.startswith("FSMODE"))
+            if not keep_chain:
+                for bid in sorted(self.switches, reverse=True):
+                    ped.cmd("FXR %d" % bid, total=3.0, until=lambda l: l.startswith("FXR"))
+        except Exception as e:
+            self.log("could not put the footswitches back (a power cycle does): %s" % e)
+        finally:
+            self._fs_saved, self.switches, self._fs_on, self._tap_led = None, {}, None, False
+            if opened and self.transport is None:
+                try:
+                    ped.s.close()
+                except Exception:
+                    pass
+
+    def pressed(self):
+        """The scene index of a footswitch tapped since the last look (from the chain moved() just read), or None."""
+        now = {b["id"]: b["on"] for b in self._chain if b["id"] in self.switches}
+        before, self._fs_on = self._fs_on, now
+        if before is None:
+            return None
+        flipped = [self.switches[i] for i, on in now.items() if before.get(i, on) != on]
+        if not flipped:
+            return None
+        self._light(flipped[-1])                                     # at once: a second tap must not leave its switch dark
+        return flipped[-1]
+
+    def _light(self, scene):
+        """A switch's LED shows whether its block is on: keep exactly the active scene's block on (0 dB, inaudible)."""
+        if not self.switches or self._fs_on is None:
+            return
+        for bid, k in sorted(self.switches.items(), key=lambda i: i[1] == scene):      # others off first
+            want = 1 if k == scene else 0
+            if self._fs_on.get(bid) == want:
+                continue
+            r = self.ped.cmd("FXE %d %d" % (bid, want), total=3.0, until=lambda l: l.startswith("FXE"))
+            if any(l.startswith("FXE ok") for l in r):
+                self._fs_on[bid] = want
+            else:
+                self.log("could not set a footswitch light: %s" % " | ".join(r))
+
+    def _where(self):
+        """(preset slot the pedal says it is on, layout of the live chain). Both are read-only queries."""
+        import live
+        chain, _cpu = live.read_chain(self.ped)
+        self._chain = chain
+        return _current_preset(self.ped)[0], tuple((b["bank"], b["pos"], b["id"]) for b in chain)
+
+    def moved(self):
+        """None while the pedal still holds the live sound. After a footswitch (or the control panel) loaded a preset:
+        (slot, name). The first call only remembers where the pedal is."""
+        now = self._where()
+        if self.mark is None:
+            self.mark = now
+            return None
+        if now == self.mark:
+            return None
+        self.mark = now
+        self.switches_off(keep_chain=True)                           # the player took over: give the switches back
+        return now[0], _current_preset(self.ped)[1]
 
     def sync(self, profile):
         """Send the differences between the pedal's state and `profile` (SoloTone as it is now)."""
@@ -633,11 +870,42 @@ class LiveSession:
             vals = dict(tb.values) if mb.bt.name == tb.bt.name else {k: v for k, v in tb.values.items() if k in mb.values}
             blocks[id(mb)] = (True, vals)
         _apply_state(self.ped, self.plan, blocks, target.ampeq, self.state, self.log, "live", skip=("os_n",))
+        self._light((profile.get("scenes") or {}).get("active", 0))
 
     def tuner(self, on, ref=440):
         return _tuner_cmd(self.ped, on, ref)
 
+    def restore(self):
+        """Put the pedal back on the preset it was on before Go live (PLOAD: it only recalls a stored preset, nothing is written).
+        Returns a short message, or None when there was nothing to go back to."""
+        self.switches_off()              # first: the dummy blocks must go while their chain is still the one loaded
+        if not self.prev or self.prev[0] < 0:
+            return None
+        slot, name = self.prev
+        ped, opened = self.ped, False
+        try:
+            if ped is None:
+                ped, opened = _open(self.port, self.transport), True
+            ped.allow = set(ped.allow) | {"PLOAD"}                 # PLOAD is refused everywhere else: allowed only for this one recall
+            try:
+                r = ped.cmd("PLOAD %d" % slot, total=12.0, until=lambda l: l.startswith("PLOAD"))
+            finally:
+                ped.allow = set(ped.allow) - {"PLOAD"}
+            if any(l.startswith("ERR") for l in r):
+                return "Could not put the pedal back on preset %s: %s" % (slot_label(slot), " | ".join(r))
+            ped.cmd("AUDIO A2L", total=15.0, until=lambda l: l.startswith("AUDIO"))
+            return "Pedal is back on its own preset %s%s." % (slot_label(slot), " '%s'" % name if name else "")
+        except Exception as e:
+            return "Could not put the pedal back on its preset: %s" % e
+        finally:
+            if opened and self.transport is None:
+                try:
+                    ped.s.close()
+                except Exception:
+                    pass
+
     def close(self):
+        self.switches_off()
         if self.ped is not None and self.transport is None:
             try:
                 self.ped.s.close()

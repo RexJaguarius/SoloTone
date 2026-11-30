@@ -35,6 +35,12 @@ class FakePedal:
         self.fail_ldend = False
         self.cpu_limit = None
         self.ampeq = None
+        self.current = -1                       # the preset the pedal is on (PLOAD changes it)
+        self.layout = "factory"
+        self.saved_layout = None                # what GSAVE last kept
+        self.tap_led = 1
+        self.fsa = {(fs, g): ((1, fs, 255) if g == 0 else ((4, 9, 7, 3)[fs], 0, 255) if g == 1 else (0, 0, 255))
+                    for fs in range(4) for g in range(3)}         # as read from the real pedal
         self.snaps = {}                         # scene index -> (chain on/off + params snapshot, ampeq)
         self.fail_snapsave = False
         self.fxe_no_cpu = set()                 # block names the pedal will not switch ON ("not enough CPU")
@@ -64,6 +70,22 @@ class FakePedal:
     # --- protocol
     def handle(self, line):
         w, *a = line.split()
+        if w == "GSAVE":
+            self.saved_layout = self.layout
+            return ["GSAVE ok"]
+        if w == "LEDCFG":
+            if a:
+                self.tap_led = int(a[0].split("=")[1])
+            return ["LEDCFG bright=100 tuner=needle tap=%d meter=edit hold=1 anim=1 idle=0" % self.tap_led]
+        if w == "FSMODE":
+            if a:
+                self.layout = a[0].split("=")[1]
+            return ["FSMODE layout=%s mode=preset bank=1 bypass=0" % self.layout]
+        if w == "FSA":
+            if a:
+                self.fsa[(int(a[0]), int(a[1]))] = tuple(int(x) for x in a[2:5])
+                return ["FSA end ok " + " ".join(a)]
+            return ["FSA %d %d %d %d %d" % (k + v) for k, v in sorted(self.fsa.items())] + ["FSA end"]
         if w == "PING":
             return ["PONG tankg_fw M5.34 rel amx ble"]
         if w == "FXT":
@@ -75,7 +97,10 @@ class FakePedal:
         if w == "ILIST":
             return ["IRS %d %d '%s'" % (s, sz, n) for s, (n, sz) in sorted(self.irs.items())] + ["ILIST end current=-1 slots=8"]
         if w == "PLIST":
-            return ["PRE %d 3 0 0 '%s' t=p1,q4 s=1" % (n, nm) for n, nm in sorted(self.presets.items())] + ["PLIST end current=-1"]
+            return ["PRE %d 3 0 0 '%s' t=p1,q4 s=1" % (n, nm) for n, nm in sorted(self.presets.items())] + ["PLIST end current=%d" % self.current]
+        if w == "PLOAD":
+            self.current = int(a[0])
+            return ["PLOAD ok %s" % a[0]]
         if w == "FXS":
             rows = []
             for i, b in enumerate(self.chain):
@@ -267,6 +292,74 @@ class TankGTests(unittest.TestCase):
         ses.sync(bridge.scene_profile(self.profile, sl[0]))
         self.assertEqual(fx(od).get("on", 1), 0)
         ses.close()
+
+    def test_going_live_remembers_the_pedals_preset_and_puts_it_back(self):
+        self.fake.presets[5] = "My own"
+        self.fake.current = 5
+        ses = tankg_api.LiveSession("FAKE", audio_loader=ir_loader, log=self.msgs.append, transport=self.fake)
+        ses.start(self.profile)
+        self.assertEqual(ses.prev, (5, "My own"))
+        self.fake.current = -1                                     # live mode leaves the pedal on the temporary sound
+        msg = ses.restore()
+        self.assertEqual(self.fake.current, 5)
+        self.assertIn("My own", msg)
+        self.assertNotIn("PSAVE", {l.split()[0] for l in self.fake.log})
+
+    def test_footswitch_taps_pick_scenes_and_are_given_back(self):
+        sl = [dict(pedals={"od_on": False}), dict(pedals={"od_on": True})]
+        prof = dict(self.profile, scenes=dict(active=0, names=["A", "B"], slots=sl + [None, None]))
+        before = (self.fake.layout, dict(self.fake.fsa))
+        ses = tankg_api.LiveSession("FAKE", audio_loader=ir_loader, log=self.msgs.append, transport=self.fake)
+        ses.start(prof)
+        self.assertEqual(sorted(ses.switches.values()), [0, 1], self.msgs)
+        self.assertEqual(self.fake.layout, "custom")
+        ids = [b["id"] for b in self.fake.chain]
+        for bid, k in ses.switches.items():
+            self.assertEqual(self.fake.fsa[(k, 0)][:2], (8, ids.index(bid)))
+        def lit():
+            return [k for bid, k in sorted(ses.switches.items(), key=lambda i: i[1])
+                    for b in self.fake.chain if b["id"] == bid and b["on"]]
+        self.assertEqual(lit(), [0])                               # scene A's switch is lit from the start
+        self.assertEqual(self.fake.tap_led, 0)                     # no tap-tempo blink while the switches are scenes
+        self.assertIsNone(ses.moved()); self.assertIsNone(ses.pressed())
+        blocks = {k: next(b for b in self.fake.chain if b["id"] == bid) for bid, k in ses.switches.items()}
+        for k in (1, 1, 0):                                        # tap B, tap B again (it flips off), tap A
+            blocks[k]["on"] = 1 - blocks[k]["on"]
+            self.assertIsNone(ses.moved())
+            self.assertEqual(ses.pressed(), k)
+            self.assertEqual(lit(), [k])
+        self.assertIsNone(ses.moved()); self.assertIsNone(ses.pressed())
+        ses.sync(dict(prof, scenes=dict(prof["scenes"], active=1)))        # scene changed in SoloTone: the light follows
+        self.assertEqual(lit(), [1])
+        self.assertIsNone(ses.moved()); self.assertIsNone(ses.pressed())
+        n = len(self.fake.chain)
+        ses.prev = (5, "My own")
+        mark = len(self.fake.log)
+        ses.restore()
+        sent = [l.split()[0] for l in self.fake.log[mark:]]
+        self.assertLess(max(i for i, w in enumerate(sent) if w == "FXR"), sent.index("PLOAD"))
+        ses.close()
+        self.assertEqual((self.fake.layout, self.fake.fsa), before)
+        self.assertEqual(self.fake.tap_led, 1)
+        self.assertEqual(len(self.fake.chain), n - 2)
+        self.assertNotIn("GSAVE", {l.split()[0] for l in self.fake.log})
+
+    def test_a_footswitch_preset_load_is_noticed_while_live(self):
+        self.fake.presets[5] = "My own"
+        self.fake.presets[6] = "Other"
+        self.fake.current = 5
+        ses = tankg_api.LiveSession("FAKE", audio_loader=ir_loader, log=self.msgs.append, transport=self.fake)
+        ses.start(self.profile)
+        self.assertIsNone(ses.moved())                             # remembers where the pedal is
+        self.assertIsNone(ses.moved())
+        self.fake.current = 6                                      # a footswitch loads another preset
+        self.assertEqual(ses.moved(), (6, "Other"))
+
+    def test_nothing_to_restore_when_the_pedal_had_no_preset(self):
+        ses = tankg_api.LiveSession("FAKE", audio_loader=ir_loader, log=self.msgs.append, transport=self.fake)
+        ses.start(self.profile)
+        self.assertIsNone(ses.restore())
+        self.assertNotIn("PLOAD", {l.split()[0] for l in self.fake.log})
 
     def test_a_profile_without_scenes_also_goes_live(self):
         ses = tankg_api.LiveSession("FAKE", audio_loader=ir_loader, log=self.msgs.append, transport=self.fake)
@@ -579,6 +672,24 @@ class TankGTests(unittest.TestCase):
         self.assertLess(ir.cost(), ticks21)
         self.assertEqual(ir.values["largo_ms"], 10)
         self.assertEqual(ir.ir_samples, 480)
+
+    def test_footswitch_layout_is_set_and_saved(self):
+        factory_map = dict(self.fake.fsa)
+        self.assertEqual(tankg_api.read_state("FAKE", transport=self.fake)["layout"], "factory")
+        self.fake.log.clear()
+        self.assertEqual(tankg_api.set_footswitch_layout("FAKE", "scenes", transport=self.fake), "scenes")
+        self.assertEqual((self.fake.layout, self.fake.saved_layout), ("scenes", "scenes"))
+        self.assertFalse([l for l in self.fake.log if l.startswith("FSA ")])      # the stored map is already the Scenes one
+        self.assertEqual(tankg_api.set_footswitch_layout("FAKE", "factory", transport=self.fake), "factory")
+        self.assertEqual((self.fake.saved_layout, self.fake.fsa), ("factory", factory_map))
+
+    def test_own_footswitch_actions_are_not_replaced_without_asking(self):
+        self.fake.fsa[(0, 0)] = (9, 0, 255)
+        self.assertEqual(tankg_api.set_footswitch_layout("FAKE", "scenes", transport=self.fake), "custom")
+        self.assertEqual((self.fake.layout, self.fake.saved_layout, self.fake.fsa[(0, 0)]), ("factory", None, (9, 0, 255)))
+        self.assertEqual(tankg_api.set_footswitch_layout("FAKE", "scenes", replace_custom=True, transport=self.fake),
+                         "scenes")
+        self.assertEqual((self.fake.saved_layout, self.fake.fsa), ("scenes", tankg_api.SCENE_MAP))
 
     def test_slot_labels(self):
         self.assertEqual([tankg_api.slot_label(n) for n in (0, 3, 4, 31)], ["1A", "1D", "2A", "8D"])

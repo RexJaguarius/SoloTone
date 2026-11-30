@@ -28,7 +28,10 @@ live and play modes write nothing to the pedal's memory.
 - The mappings are approximations: the same pedal name is not the same DSP. The dry-run output flags every parameter that is a guess.
 - The pedal's CPU budget varies (and USB audio reserves some): heavy chains are simplified automatically and anything dropped is said.
 - A scene cannot change a block's type, so scenes share one reverb type.
-- The pedal's own footswitches keep their layout: on the factory layout they load presets, which replaces the live sound.
+- **Footswitches** (Settings > Tank-G): choose Factory (taps pick presets) or Scenes (taps pick scenes A-D; hold 1/4 for
+  the previous/next preset, 2 tuner, 3 tap tempo). It is saved on the pedal (`GSAVE`), so it works without SoloTone.
+  New: tested against a simulated pedal only.
+- Footswitches while live: with a profile that has two or more scenes, FS1-FS4 pick scenes A-D (a tap flips a silent 0 dB Boost block that SoloTone watches; the pedal's footswitch setup is put back when live ends and nothing is saved on it). If a preset gets loaded on the pedal, live mode stops and leaves it there (this stop is tested against a simulated pedal only).
 
 ## Files
 | file | purpose |

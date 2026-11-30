@@ -6,8 +6,8 @@ Imported by solotone.py for display in the title bar and About dialog.
 """
 
 VERSION       = "1.0"           # Major.Minor — below 1.0 until first stable release
-BUILD         = 6               # Increments with every pushed change (reset to 1 at 1.0 RC1)
-BUILD_DATE    = "2026-11-17"
+BUILD         = 7               # Increments with every pushed change (reset to 1 at 1.0 RC1)
+BUILD_DATE    = "2026-11-30"
 STAGE         = "rc2"           # alpha | beta | rc1.. | release
 
 VERSION_FULL  = f"{VERSION}.{BUILD}-{STAGE}"   # e.g. "0.9.27-beta"
@@ -23,6 +23,19 @@ VERSION_TITLE = f"SoloTone  v{VERSION_FULL}"   # for the window title bar
 CHANGELOG = [
 
     # ── 1.0 release candidates ────────────────────────────────────────────────
+
+    (7, "2026-11-30", "FEATURE",
+     "v1.0.7-rc2. (1) New profile button; unsaved changes are asked about before "
+     "quitting or starting a new profile; the last profile comes back on start; "
+     "loading a profile can be undone. (2) A status line at the bottom with a "
+     "history of messages, and a tuner strip that folds away. (3) Tank-G add-on: "
+     "Library buttons to go live or copy a profile into a chosen preset slot, each "
+     "confirmed; while live, footswitches 1-4 pick scenes A-D; leaving live puts "
+     "the pedal back on its own preset; a preset loaded from the pedal stops live "
+     "mode and is left there; a Footswitches setting (Factory or Scenes) saved on "
+     "the pedal; fix for some profiles loading very quietly when only some profiles "
+     "had been level-calibrated. The preset-load stop, the Factory/Scenes setting "
+     "and the level fix have been tested against a simulated pedal only."),
 
     (6, "2026-11-17", "FEATURE",
      "Release Candidate 2 (v1.0.6-rc2). (1) AI tone (Rig tab): describe a sound "
