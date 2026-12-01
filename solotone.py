@@ -40,7 +40,7 @@ import ai_tone
 
 try:
     import sounddevice as sd
-except OSError as e:
+except Exception as e:      # OSError: no PortAudio library. PortAudioError: no audio server to talk to (Linux).
     sd = None
     _SD_IMPORT_ERROR = e
 else:
@@ -3436,7 +3436,8 @@ class App(tk.Tk):
             self.after(100, lambda: messagebox.showwarning(
                 'Audio unavailable',
                 f'sounddevice/PortAudio not loaded:\n{_SD_IMPORT_ERROR}\n\n'
-                'Install PortAudio and restart to use audio features.'))
+                'Check that PortAudio is installed and, on Linux, that your sound server '
+                '(PipeWire or PulseAudio) is running. Then restart SoloTone to use audio features.'))
 
         self.protocol('WM_DELETE_WINDOW', self._close)
         self._poll_beats()

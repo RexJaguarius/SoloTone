@@ -45,7 +45,7 @@ jobs:
           $stage = "SoloTone-v$full-windows"
           New-Item -ItemType Directory $stage | Out-Null
           Copy-Item "build/dist/SoloTone-v$full.exe" $stage
-          Copy-Item SoloTone_User_Guide.docx, LICENSE, NOTICES $stage
+          Copy-Item documents/SoloTone_User_Guide.docx, LICENSE, NOTICES $stage
           Compress-Archive -Path $stage -DestinationPath "$stage.zip"
           "ASSET=$stage.zip" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 

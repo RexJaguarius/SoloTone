@@ -497,5 +497,5 @@ welcome via the contact page or GitHub issues.
 
 ## Full documentation
 
-See [SoloTone_User_Guide.docx](SoloTone_User_Guide.docx) for the complete
+See [SoloTone_User_Guide.docx](documents/SoloTone_User_Guide.docx) for the complete
 tab-by-tab user guide, and [version.py](version.py) for the build changelog.

@@ -29,6 +29,8 @@ def test_app_builds_and_closes_cleanly():
         # Never touch a real user's session/MIDI-map files from a test run.
         st.SESSION_FILE = tmp_path / 'test_session.json'
         st.MIDI_MAP_FILE = tmp_path / 'test_midi.json'
+        # A runner with no audio server gets an "Audio unavailable" warning: it must not block the test.
+        st.messagebox.showwarning = lambda *a, **k: print('warning shown:', a[0])
 
         app = st.App()
         try:

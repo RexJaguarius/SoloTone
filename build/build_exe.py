@@ -35,7 +35,7 @@ ICON      = BUILD / 'solotone.ico'
 DIST_DIR  = BUILD / 'dist'
 WORK_DIR  = BUILD / 'work'
 SPEC_DIR  = BUILD / 'spec'
-USER_GUIDE = ROOT / 'SoloTone_User_Guide.docx'
+USER_GUIDE = ROOT / 'documents' / 'SoloTone_User_Guide.docx'
 
 
 def main():
