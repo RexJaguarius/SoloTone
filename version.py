@@ -6,8 +6,8 @@ Imported by solotone.py for display in the title bar and About dialog.
 """
 
 VERSION       = "1.0"           # Major.Minor — below 1.0 until first stable release
-BUILD         = 7               # Increments with every pushed change (reset to 1 at 1.0 RC1)
-BUILD_DATE    = "2026-11-30"
+BUILD         = 8               # Increments with every pushed change (reset to 1 at 1.0 RC1)
+BUILD_DATE    = "2026-12-03"
 STAGE         = "rc2"           # alpha | beta | rc1.. | release
 
 VERSION_FULL  = f"{VERSION}.{BUILD}-{STAGE}"   # e.g. "0.9.27-beta"
@@ -23,6 +23,11 @@ VERSION_TITLE = f"SoloTone  v{VERSION_FULL}"   # for the window title bar
 CHANGELOG = [
 
     # ── 1.0 release candidates ────────────────────────────────────────────────
+
+    (8, "2026-12-03", "CHANGE",
+     "v1.0.8-rc2. Public download and documentation cover SoloTone itself only; an "
+     "experimental hardware add-on is no longer part of the repository. Linux: the app "
+     "now starts when no sound server is running. The user guide is in documents/."),
 
     (7, "2026-11-30", "FEATURE",
      "v1.0.7-rc2. (1) New profile button; unsaved changes are asked about before "

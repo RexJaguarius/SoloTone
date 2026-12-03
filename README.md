@@ -18,7 +18,7 @@ thing that can use the network is the optional AI tone feature, and only when yo
 - **Play tab:** Looper, Record and Metronome (pill buttons switch between them); the tuner stays in the footer
 - **Library tab:** a searchable list of every Tone Profile in your profiles folder, grouped by folder, with a
   preview of its notes; double-click to load. The notes for the current profile are edited here too
-- **Settings tab:** Keybinds and MIDI, Window and appearance, and (when the add-on is present) Tank-G
+- **Settings tab:** Keybinds and MIDI, Window and appearance
 
 **Amp / FX Processor** (Rig tab: Input, Amp and Output tiles)
 - Low-latency duplex audio stream: reads your instrument input, writes
@@ -178,10 +178,6 @@ thing that can use the network is the optional AI tone feature, and only when yo
   capture, the cab IRs and the order of the chain stay the same. An empty scene starts as a copy of the one you are on;
   right-click a scene to rename or clear it. Scenes are saved with the profile (Save…); a profile saved before scenes
   existed simply opens on scene A
-- **Tank-G live mode** (only with the optional Tank-G add-on): a Go live switch in the top bar plays the profile on a
-  Tank-G running UltraRig and keeps the pedal in step as you play: pedals on and off, knobs, EQ, gains and scenes A to D
-  are sent as you change them. Nothing is stored on the pedal, no preset is overwritten; USB audio is not used, only the
-  serial port. With two or more scenes, footswitches 1 to 4 pick scenes A to D while live
 - A **Notes** box under the Save/Load buttons is saved with the profile —
   pickup position, guitar volume/tone settings, playing tips
 - Stored as JSON with its own `.stprofile` extension, in their own
@@ -358,25 +354,6 @@ tuning preset, selected pedal states, pedal chain order, keybind mappings,
 collapsed-section state, theme colors, and window settings, and the loaded NAM/IR file
 paths are all saved on close and restored on next launch.
 
-## Optional: M-VAVE Tank-G / UltraRig
-
-An optional add-on (the `tankg-bridge` folder) connects SoloTone to an M-VAVE Tank-G running the third-party
-[UltraRig](https://github.com/manuaguirre9/ultrarig) firmware (tested on alphas 11 and 13). With it, a
-**Tank-G** section appears in Settings, the Library gets **Load Live** and **Load Tank-G** buttons, and the top bar a **Go live** switch:
-
-- **Send** a Tone Profile to a preset slot (the NAM capture, the cab IR and the pedal chain, fitted to the pedal's CPU and memory), with
-  its four scenes as the pedal's scenes, or just **play** it on the pedal without saving
-- **Live mode** turns SoloTone into the pedal's remote: pedals, knobs, EQ, gains and scenes are sent as you change them, and nothing is
-  stored on the pedal. It uses only the USB serial connection, not USB audio
-- It never deletes anything from the pedal and asks before replacing a preset
-- **Load Tank-G** in the Library copies a profile into the preset slot chosen next to it, after a confirmation
-- Stopping live mode puts the pedal back on the preset it was on. While live, footswitches 1 to 4 pick scenes A to D;
-  loading a preset from the pedal itself stops live mode and leaves the pedal there
-- **Footswitches** (Settings, Tank-G): set the pedal to Factory (taps pick presets) or Scenes (taps pick scenes A to D)
-  and save that on the pedal. New: so far tested against a simulated pedal only, as is the stop on a preset load
-
-It needs `pyserial` and the UltraRig firmware, and is not made or endorsed by UltraRig or M-VAVE. See `tankg-bridge/README.md`.
-
 ## If something goes wrong
 
 SoloTone writes every uncaught error, with the last UI actions that led to it, to `solotone_error.log` next to the app (or
@@ -475,7 +452,7 @@ python tests/test_app_smoke.py       # builds the real window; needs a display
 
 That proves it launches and processes audio sanely on each OS; it can't judge
 tone or feel, which still needs a person with a guitar. Current build:
-**1.0.7-rc2** (release candidate 2).
+**1.0.8-rc2** (release candidate 2).
 
 Layout: `solotone.py` (app/GUI), `pedals.py` (pedal-effects DSP),
 `nam_engine.py` (Neural Amp Modeler inference), `version.py` (version +

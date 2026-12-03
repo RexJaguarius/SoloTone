@@ -234,7 +234,7 @@
         <h3>Four scenes per profile</h3>
         <p>Keep up to four variations of one sound &mdash; which pedals are on, their settings, the EQ and the input and output gain &mdash; and switch between them from the top bar, a MIDI pad or a key. A verse, two solos and an outro can live in one profile. The capture, the cab IRs and the chain order stay the same, and a profile saved before scenes simply opens as scene A.</p>
         <div class="feature-stat">scenes A&ndash;D · saved in the profile · MIDI and key targets · drawn in the Library</div>
-        <figure class="shot" style="margin-top:18px"><a href="img/library-scenes.png"><img src="img/library-scenes.png" loading="lazy" width="1174" height="890" alt="The Library tab with a profile selected: its notes, and its four scenes A to D drawn as small pedal boards showing which pedals are on in each, with the input level"></a><figcaption>The Library draws each scene as a small pedal board: lit pedals are on, and the input level is shown. Scene buttons A to D are in the top bar.</figcaption></figure>
+        <figure class="shot" style="margin-top:18px"><a href="img/library-scenes.png"><img src="img/library-scenes.png" loading="lazy" width="1280" height="860" alt="The Library tab with a profile selected: its notes, and its four scenes A to D drawn as small pedal boards showing which pedals are on in each, with the input level"></a><figcaption>The Library draws each scene as a small pedal board: lit pedals are on, and the input level is shown. Scene buttons A to D are in the top bar.</figcaption></figure>
       </div>
     </div>
 
@@ -249,21 +249,6 @@
         <p>Describe a sound in words &mdash; &ldquo;a singing Gilmour lead with long delay and a plate reverb&rdquo; &mdash; and AI tone returns pedal settings, EQ, gain and up to four scenes around the amp capture and cab you already have loaded. There are two routes. <b>Copy prompt</b> builds a complete prompt for any chat AI you already use, free: paste its answer back in. Or, optionally, ask Claude directly with your own Anthropic API key, which is billed separately by Anthropic and is not covered by a Claude subscription. The answer is never trusted as it comes: every number is clamped to the real range of its control, every choice must be a known one, unknown settings are dropped and listed, and <b>Undo</b> brings your previous scenes back. Only your description, the amp and cab file names and the settings' names and ranges are sent &mdash; never audio.</p>
         <div class="feature-stat">any chat AI or Claude · up to four scenes · values clamped to range · one-click undo · no audio sent</div>
         <figure class="shot" style="margin-top:18px;max-width:480px"><a href="img/ai-tone.png"><img src="img/ai-tone.png" loading="lazy" width="660" height="872" alt="The AI tone window with a description, the free copy-and-paste route, the optional API route and four scenes as the result"></a><figcaption>Rig &rsaquo; AI tone, shown with a sample reply pasted in.</figcaption></figure>
-      </div>
-    </div>
-
-    <div class="feature-row">
-      <div class="feature-plate">
-        <span class="screw tl"></span><span class="screw tr"></span>
-        <span class="screw bl"></span><span class="screw br"></span>
-        <svg class="icon-lg" viewBox="0 0 120 120"><use href="#i-pedal"/></svg>
-      </div>
-      <div class="feature-copy">
-        <h3>Your tones on the Tank-G pedal</h3>
-        <p>An optional add-on connects SoloTone to an M-VAVE Tank-G running the third-party <a href="https://github.com/manuaguirre9/ultrarig">UltraRig</a> firmware (tested on alphas 11 and 13). Send a profile to a preset slot &mdash; the capture, the cab IR and the whole pedal chain, fitted to the pedal's CPU and memory &mdash; and it plays without the computer, with your four scenes as the pedal's own scenes. Or switch on <b>Live</b>: SoloTone becomes the pedal's remote, and every pedal you switch, knob you turn or scene you pick is sent as you do it, with nothing stored on the pedal. It uses only the USB serial connection, no USB audio, and it never deletes anything from the pedal. While live, footswitches 1 to 4 pick your scenes, and stopping puts the pedal back on its own preset. The Library can go live with a profile or copy it into a preset slot, and a setting switches the pedal's footswitches between presets and scenes (new; so far tested against a simulated pedal only).</p>
-        <div class="feature-stat">optional add-on · needs UltraRig firmware · live mode · footswitch scenes · serial only</div>
-        <p style="margin-top:14px;color:var(--muted);font-size:.9rem">SoloTone and this add-on are not made or endorsed by UltraRig or M-VAVE. The mappings are approximations: the same pedal name is not the same DSP.</p>
-        <figure class="shot" style="margin-top:18px"><a href="img/tankg.png"><img src="img/tankg.png" loading="lazy" width="1280" height="860" alt="The Tank-G section of the Settings tab, with the port, the preset slot and the send buttons"></a><figcaption>Settings &rsaquo; Tank-G. The Go live switch sits in the top bar.</figcaption></figure>
       </div>
     </div>
   </section>
