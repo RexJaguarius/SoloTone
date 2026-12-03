@@ -33,14 +33,7 @@ CHANGELOG = [
      "v1.0.7-rc2. (1) New profile button; unsaved changes are asked about before "
      "quitting or starting a new profile; the last profile comes back on start; "
      "loading a profile can be undone. (2) A status line at the bottom with a "
-     "history of messages, and a tuner strip that folds away. (3) Tank-G add-on: "
-     "Library buttons to go live or copy a profile into a chosen preset slot, each "
-     "confirmed; while live, footswitches 1-4 pick scenes A-D; leaving live puts "
-     "the pedal back on its own preset; a preset loaded from the pedal stops live "
-     "mode and is left there; a Footswitches setting (Factory or Scenes) saved on "
-     "the pedal; fix for some profiles loading very quietly when only some profiles "
-     "had been level-calibrated. The preset-load stop, the Factory/Scenes setting "
-     "and the level fix have been tested against a simulated pedal only."),
+     "history of messages, and a tuner strip that folds away."),
 
     (6, "2026-11-17", "FEATURE",
      "Release Candidate 2 (v1.0.6-rc2). (1) AI tone (Rig tab): describe a sound "
@@ -53,13 +46,8 @@ CHANGELOG = [
      "sent, never audio. (2) Four scenes (A to D) per profile: pedals, settings, EQ "
      "and gains, switched from the top bar, MIDI or keys, saved in the profile and "
      "drawn as small pedal boards in the Library. (3) Library: profile folders by "
-     "band, a description drop-down under the profile name. (4) Optional Tank-G / "
-     "UltraRig add-on (only when the tankg-bridge folder is present): Load to "
-     "Tank-G, scenes sent as the pedal's own scenes, a Go live mode that turns "
-     "SoloTone into the pedal's remote over serial with nothing stored on it, an "
-     "on-air light and a tuner button; the pedal is muted while a sound is being "
-     "sent. (5) Envelope wah, Tone Bender, rotary speaker, inspector panel. "
-     "(6) New profiles: Santa Monica and Father of Mine (Everclear). The "
+     "band, a description drop-down under the profile name. (4) Envelope wah, Tone Bender, rotary speaker, inspector panel. "
+     "(5) New profiles: Santa Monica and Father of Mine (Everclear). The "
      "no-network claims now say the optional AI request is the one exception."),
 
     (5, "2026-11-04", "FEATURE",

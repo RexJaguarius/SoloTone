@@ -23,10 +23,6 @@ __pycache__/
 /build/work/
 /build/spec/
 
-# Personal add-ons, kept on this computer only
-/tankg-bridge/
-/tests/test_tankg_tab.py
-
 # Crash and error logs written by the app (see _install_crash_logging in solotone.py)
 solotone_error.log
 solotone_crash.log

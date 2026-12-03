@@ -602,7 +602,7 @@ class PedalChain:
         self.wah_q         = 4.0
         self.wah_auto_rate  = 2.5       # Hz — auto-sweep speed
         self.wah_auto_depth = 1.0       # 0-1 — auto-sweep intensity (fraction of range)
-        # Envelope mode: the filter follows how hard you play (like UltraRig's Envelope Filter)
+        # Envelope mode: the filter follows how hard you play
         self.wah_env_sens   = 0.6       # 0-1 — how far picking dynamics push the filter
         self.wah_env_decay  = 0.4       # 0-1 — how slowly it falls back (40 ms .. 800 ms)
         self.wah_env_type   = 'wah'     # 'wah' | 'bandpass' | 'lowpass' | 'highpass'
